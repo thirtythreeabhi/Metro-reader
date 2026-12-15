@@ -1,0 +1,382 @@
+package com.metroreader.app
+
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.view.KeyEvent
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import com.metroreader.core.design.MetroReaderTheme
+import com.metroreader.core.vfs.ArchiveSafetyException
+import com.metroreader.core.vfs.SingleFileFs
+import com.metroreader.core.vfs.VPath
+import com.metroreader.core.vfs.VirtualFs
+import com.metroreader.data.ProjectRootEntity
+import com.metroreader.data.ReaderSettings
+import com.metroreader.data.RootSourceType
+import com.metroreader.feature.handsfree.VolumeCommand
+import com.metroreader.feature.handsfree.VolumeKeyController
+import com.metroreader.feature.library.LibraryScreen
+import com.metroreader.feature.reader.ReaderScreen
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private data class ActiveReaderSession(
+    val root: ProjectRootEntity,
+    val fs: VirtualFs,
+    val initialPath: VPath
+)
+
+class MainActivity : ComponentActivity() {
+
+    private val volumeCommands = MutableSharedFlow<VolumeCommand>(extraBufferCapacity = 16)
+    private val volumeKeyController = VolumeKeyController { cmd ->
+        volumeCommands.tryEmit(cmd)
+    }
+    private val incomingUriFlow = MutableStateFlow<Uri?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        extractIncomingUri(intent)?.let { incomingUriFlow.value = it }
+
+        val app = application as MetroApplication
+        val repository = app.repository
+
+        setContent {
+            val settings by repository.settings.settings.collectAsState(initial = ReaderSettings())
+            val roots by repository.observeRoots().collectAsState(initial = emptyList())
+            val incomingUri by incomingUriFlow.collectAsState()
+            val scope = rememberCoroutineScope()
+
+            var activeSession by remember { mutableStateOf<ActiveReaderSession?>(null) }
+            var showSettings by remember { mutableStateOf(false) }
+            var isLoadingProject by remember { mutableStateOf(false) }
+            var pendingLargeArchive by remember { mutableStateOf<Pair<ProjectRootEntity, Boolean>?>(null) }
+            var errorMessage by remember { mutableStateOf<String?>(null) }
+            var rootToRelink by remember { mutableStateOf<ProjectRootEntity?>(null) }
+
+            // Sync volume key controller with active screen & settings
+            LaunchedEffect(activeSession, showSettings, settings) {
+                volumeKeyController.isActive = activeSession != null && !showSettings
+                volumeKeyController.volumePagingEnabled = settings.volumePagingEnabled
+                volumeKeyController.invertKeys = settings.invertVolumeKeys
+                volumeKeyController.longPressOutlineJump = settings.volumeLongPressOutlineJump
+            }
+
+            fun openRoot(root: ProjectRootEntity, resumeLast: Boolean, confirmLarge: Boolean = false) {
+                scope.launch {
+                    isLoadingProject = true
+                    try {
+                        val fs = repository.openVirtualFs(root, confirmLargeArchive = confirmLarge)
+                        val initialPath = withContext(Dispatchers.IO) {
+                            resolveInitialPath(fs, root, resumeLast)
+                        }
+                        if (initialPath == null) {
+                            errorMessage = "No readable files found in ${root.displayName}."
+                        } else {
+                            activeSession = ActiveReaderSession(root, fs, initialPath)
+                        }
+                    } catch (e: ArchiveSafetyException) {
+                        pendingLargeArchive = root to resumeLast
+                    } catch (e: Exception) {
+                        errorMessage = e.message ?: "Unable to open ${root.displayName}"
+                    } finally {
+                        isLoadingProject = false
+                    }
+                }
+            }
+
+            // Handle external "Open with" / Share intents
+            LaunchedEffect(incomingUri) {
+                val uri = incomingUri ?: return@LaunchedEffect
+                incomingUriFlow.value = null
+                isLoadingProject = true
+                try {
+                    val root = repository.addDocumentRoot(uri, takePersistable = false)
+                    openRoot(root, resumeLast = true)
+                } catch (e: Exception) {
+                    isLoadingProject = false
+                    errorMessage = e.message ?: "Unable to open shared file"
+                }
+            }
+
+            val folderPicker = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocumentTree()
+            ) { uri ->
+                if (uri != null) {
+                    scope.launch {
+                        val root = repository.addFolderRoot(uri)
+                        openRoot(root, resumeLast = false)
+                    }
+                }
+            }
+
+            val filePicker = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri != null) {
+                    scope.launch {
+                        val root = repository.addDocumentRoot(uri, takePersistable = true)
+                        openRoot(root, resumeLast = false)
+                    }
+                }
+            }
+
+            val relinkFolderPicker = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocumentTree()
+            ) { uri ->
+                val target = rootToRelink
+                rootToRelink = null
+                if (uri != null && target != null) {
+                    scope.launch {
+                        repository.relinkRoot(target.rootId, uri)?.let { updated ->
+                            openRoot(updated, resumeLast = true)
+                        }
+                    }
+                }
+            }
+
+            val relinkFilePicker = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                val target = rootToRelink
+                rootToRelink = null
+                if (uri != null && target != null) {
+                    scope.launch {
+                        repository.relinkRoot(target.rootId, uri)?.let { updated ->
+                            openRoot(updated, resumeLast = true)
+                        }
+                    }
+                }
+            }
+
+            MetroReaderTheme(mode = settings.themeMode) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    when {
+                        showSettings -> {
+                            BackHandler { showSettings = false }
+                            SettingsScreen(
+                                settings = settings,
+                                settingsRepository = repository.settings,
+                                onBack = { showSettings = false }
+                            )
+                        }
+
+                        activeSession != null -> {
+                            val session = activeSession!!
+                            ReaderScreen(
+                                root = session.root,
+                                fs = session.fs,
+                                initialPath = session.initialPath,
+                                repository = repository,
+                                volumeCommands = volumeCommands,
+                                onHandsFreeStateChanged = { autoScrolling, touchLocked ->
+                                    volumeKeyController.isAutoScrolling = autoScrolling
+                                    volumeKeyController.isTouchLocked = touchLocked
+                                },
+                                onKeepScreenOnChanged = { keepOn ->
+                                    setKeepScreenOn(keepOn)
+                                },
+                                onOrientationLockChanged = { locked ->
+                                    setOrientationLocked(locked)
+                                },
+                                onOpenSettings = { showSettings = true },
+                                onExitReader = {
+                                    volumeKeyController.isActive = false
+                                    setKeepScreenOn(false)
+                                    setOrientationLocked(false)
+                                    activeSession = null
+                                }
+                            )
+                        }
+
+                        else -> {
+                            LibraryScreen(
+                                roots = roots,
+                                onOpenFolder = { folderPicker.launch(null) },
+                                onOpenFileOrArchive = { filePicker.launch(arrayOf("*/*")) },
+                                onOpenRoot = { root, resumeLast ->
+                                    openRoot(root, resumeLast = resumeLast)
+                                },
+                                onRelinkRoot = { root ->
+                                    rootToRelink = root
+                                    if (root.sourceType == RootSourceType.FOLDER.name) {
+                                        relinkFolderPicker.launch(null)
+                                    } else {
+                                        relinkFilePicker.launch(arrayOf("*/*"))
+                                    }
+                                },
+                                onRemoveRoot = { root ->
+                                    scope.launch { repository.removeRoot(root) }
+                                },
+                                onOpenSettings = { showSettings = true }
+                            )
+                        }
+                    }
+
+                    if (isLoadingProject) {
+                        LoadingOverlay()
+                    }
+                }
+
+                pendingLargeArchive?.let { (root, resumeLast) ->
+                    AlertDialog(
+                        onDismissRequest = { pendingLargeArchive = null },
+                        title = { Text("Large Archive") },
+                        text = {
+                            Text("This archive exceeds the safety threshold (over 20,000 entries or 2 GB uncompressed). Open anyway?")
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                pendingLargeArchive = null
+                                openRoot(root, resumeLast = resumeLast, confirmLarge = true)
+                            }) {
+                                Text("Open Anyway")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { pendingLargeArchive = null }) {
+                                Text("Cancel")
+                            }
+                        }
+                    )
+                }
+
+                errorMessage?.let { msg ->
+                    AlertDialog(
+                        onDismissRequest = { errorMessage = null },
+                        title = { Text("Unable to Open") },
+                        text = { Text(msg) },
+                        confirmButton = {
+                            TextButton(onClick = { errorMessage = null }) {
+                                Text("OK")
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractIncomingUri(intent)?.let { incomingUriFlow.value = it }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (volumeKeyController.handleKeyEvent(event)) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun setKeepScreenOn(keepOn: Boolean) {
+        if (keepOn) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    private fun setOrientationLocked(locked: Boolean) {
+        requestedOrientation = if (locked) {
+            ActivityInfo.SCREEN_ORIENTATION_LOCKED
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    private fun extractIncomingUri(intent: Intent?): Uri? {
+        if (intent == null) return null
+        return when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+            }
+            else -> null
+        }
+    }
+}
+
+@Composable
+private fun LoadingOverlay() {
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center
+    ) {
+        CircularProgressIndicator()
+    }
+}
+
+private suspend fun resolveInitialPath(
+    fs: VirtualFs,
+    root: ProjectRootEntity,
+    resumeLast: Boolean
+): VPath? {
+    if (fs is SingleFileFs) {
+        return fs.getFileEntry().path
+    }
+    if (resumeLast && !root.lastReadPath.isNullOrBlank()) {
+        val candidate = runCatching { VPath.parse(root.lastReadPath) }.getOrNull()
+        if (candidate != null) {
+            val stat = runCatching { fs.stat(candidate) }.getOrNull()
+            if (stat != null && !stat.isDirectory) {
+                return candidate
+            }
+        }
+    }
+    val rootEntries = runCatching { fs.list(VPath.ROOT) }.getOrDefault(emptyList())
+    rootEntries.firstOrNull { !it.isDirectory && it.name.equals("README.md", ignoreCase = true) }
+        ?.let { return it.path }
+    rootEntries.firstOrNull { !it.isDirectory && it.name.endsWith(".md", ignoreCase = true) }
+        ?.let { return it.path }
+    rootEntries.firstOrNull { !it.isDirectory }
+        ?.let { return it.path }
+
+    // Shallow BFS for the first readable file
+    val ignoredDirs = setOf(".git", "node_modules", "build", "dist", ".gradle", "__pycache__", "target", "vendor")
+    val queue = ArrayDeque<VPath>()
+    rootEntries.filter { it.isDirectory && it.name !in ignoredDirs }.forEach { queue.add(it.path) }
+    var visited = 0
+    while (queue.isNotEmpty() && visited < 40) {
+        val dir = queue.removeFirst()
+        visited++
+        val children = runCatching { fs.list(dir) }.getOrDefault(emptyList())
+        children.firstOrNull { !it.isDirectory }?.let { return it.path }
+        children.filter { it.isDirectory && it.name !in ignoredDirs }.forEach { queue.add(it.path) }
+    }
+    return null
+}

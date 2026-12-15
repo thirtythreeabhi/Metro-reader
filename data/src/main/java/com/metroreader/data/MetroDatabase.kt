@@ -1,0 +1,170 @@
+package com.metroreader.data
+
+import android.content.Context
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Entity
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import kotlinx.coroutines.flow.Flow
+
+enum class RootSourceType(val displayName: String) {
+    FOLDER("Folder"),
+    ZIP("ZIP Archive"),
+    TAR_GZ("tar.gz Archive"),
+    SINGLE_FILE("Single File")
+}
+
+@Entity(tableName = "project_roots")
+data class ProjectRootEntity(
+    @PrimaryKey val rootId: String,
+    val displayName: String,
+    val sourceType: String,
+    val uriString: String,
+    val sizeBytes: Long?,
+    val lastReadPath: String?,
+    val lastOpenedEpochMs: Long,
+    val isUnavailable: Boolean = false
+)
+
+@Entity(tableName = "reading_positions", primaryKeys = ["rootId", "relativePath"])
+data class ReadingPositionEntity(
+    val rootId: String,
+    val relativePath: String,
+    val firstVisibleLine: Int,
+    val firstVisibleOffsetPx: Int,
+    val foldedLinesCsv: String,
+    val updatedEpochMs: Long
+)
+
+@Entity(tableName = "recent_files", primaryKeys = ["rootId", "relativePath"])
+data class RecentFileEntity(
+    val rootId: String,
+    val relativePath: String,
+    val fileName: String,
+    val openedEpochMs: Long
+)
+
+@Entity(tableName = "bookmarks")
+data class BookmarkEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val rootId: String,
+    val relativePath: String,
+    val lineNumber: Int,
+    val label: String,
+    val snippet: String,
+    val createdEpochMs: Long
+)
+
+enum class BookmarkLabel(val text: String) {
+    TODO("TODO"),
+    INTERESTING("Interesting"),
+    QUESTION("Question"),
+    REVISIT("Revisit")
+}
+
+@Dao
+interface ProjectRootDao {
+    @Query("SELECT * FROM project_roots ORDER BY lastOpenedEpochMs DESC")
+    fun observeAll(): Flow<List<ProjectRootEntity>>
+
+    @Query("SELECT * FROM project_roots ORDER BY lastOpenedEpochMs DESC LIMIT 1")
+    suspend fun getMostRecent(): ProjectRootEntity?
+
+    @Query("SELECT * FROM project_roots WHERE rootId = :rootId")
+    suspend fun getById(rootId: String): ProjectRootEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(root: ProjectRootEntity)
+
+    @Query("UPDATE project_roots SET lastReadPath = :path, lastOpenedEpochMs = :timeMs, isUnavailable = 0 WHERE rootId = :rootId")
+    suspend fun updateLastRead(rootId: String, path: String, timeMs: Long)
+
+    @Query("UPDATE project_roots SET isUnavailable = :unavailable WHERE rootId = :rootId")
+    suspend fun setUnavailable(rootId: String, unavailable: Boolean)
+
+    @Query("DELETE FROM project_roots WHERE rootId = :rootId")
+    suspend fun deleteById(rootId: String)
+}
+
+@Dao
+interface ReadingPositionDao {
+    @Query("SELECT * FROM reading_positions WHERE rootId = :rootId AND relativePath = :path")
+    suspend fun get(rootId: String, path: String): ReadingPositionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: ReadingPositionEntity)
+
+    @Query("DELETE FROM reading_positions WHERE rootId = :rootId")
+    suspend fun deleteForRoot(rootId: String)
+}
+
+@Dao
+interface RecentFileDao {
+    @Query("SELECT * FROM recent_files WHERE rootId = :rootId ORDER BY openedEpochMs DESC LIMIT 20")
+    fun observeForRoot(rootId: String): Flow<List<RecentFileEntity>>
+
+    @Query("SELECT * FROM recent_files WHERE rootId = :rootId ORDER BY openedEpochMs DESC LIMIT 20")
+    suspend fun getForRoot(rootId: String): List<RecentFileEntity>
+
+    @Query("SELECT * FROM recent_files ORDER BY openedEpochMs DESC LIMIT 50")
+    fun observeAll(): Flow<List<RecentFileEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: RecentFileEntity)
+
+    @Query("DELETE FROM recent_files WHERE rootId = :rootId AND relativePath NOT IN (SELECT relativePath FROM recent_files WHERE rootId = :rootId ORDER BY openedEpochMs DESC LIMIT 20)")
+    suspend fun trimRoot(rootId: String)
+
+    @Query("DELETE FROM recent_files WHERE (rootId || ':' || relativePath) NOT IN (SELECT (rootId || ':' || relativePath) FROM recent_files ORDER BY openedEpochMs DESC LIMIT 50)")
+    suspend fun trimGlobal()
+
+    @Query("DELETE FROM recent_files WHERE rootId = :rootId")
+    suspend fun deleteForRoot(rootId: String)
+}
+
+@Dao
+interface BookmarkDao {
+    @Query("SELECT * FROM bookmarks WHERE rootId = :rootId ORDER BY relativePath, lineNumber")
+    fun observeForRoot(rootId: String): Flow<List<BookmarkEntity>>
+
+    @Query("SELECT * FROM bookmarks WHERE rootId = :rootId AND relativePath = :path ORDER BY lineNumber")
+    fun observeForFile(rootId: String, path: String): Flow<List<BookmarkEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: BookmarkEntity)
+
+    @Query("DELETE FROM bookmarks WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM bookmarks WHERE rootId = :rootId")
+    suspend fun deleteForRoot(rootId: String)
+}
+
+@Database(
+    entities = [
+        ProjectRootEntity::class,
+        ReadingPositionEntity::class,
+        RecentFileEntity::class,
+        BookmarkEntity::class
+    ],
+    version = 1,
+    exportSchema = false
+)
+abstract class MetroDatabase : RoomDatabase() {
+    abstract fun projectRootDao(): ProjectRootDao
+    abstract fun readingPositionDao(): ReadingPositionDao
+    abstract fun recentFileDao(): RecentFileDao
+    abstract fun bookmarkDao(): BookmarkDao
+
+    companion object {
+        fun create(context: Context): MetroDatabase =
+            Room.databaseBuilder(context.applicationContext, MetroDatabase::class.java, "metro_reader.db")
+                .fallbackToDestructiveMigration()
+                .build()
+    }
+}

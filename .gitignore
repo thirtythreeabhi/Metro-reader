@@ -1,0 +1,22 @@
+# Gradle
+.gradle/
+build/
+**/build/
+
+# Local Android SDK configuration
+local.properties
+
+# IDE files
+.idea/
+*.iml
+
+# OS files
+.DS_Store
+
+# Kotlin/Java build output
+*.class
+out/
+
+# Native build output
+.externalNativeBuild/
+.cxx/

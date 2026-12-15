@@ -1,0 +1,260 @@
+package com.metroreader.core.outline
+
+import com.metroreader.core.highlight.Language
+
+enum class SymbolKind {
+    CLASS,
+    INTERFACE,
+    FUNCTION,
+    HEADING,
+    SECTION
+}
+
+data class OutlineSymbol(
+    val name: String,
+    val kind: SymbolKind,
+    val line: Int, // 0-based
+    val level: Int
+)
+
+data class FoldRegion(
+    val startLine: Int,
+    val endLine: Int,
+    val level: Int
+)
+
+object OutlineExtractor {
+    private val kotlinRegex = Regex("""^\s*(?:(?:public|private|protected|internal|abstract|open|sealed|data|inline|suspend|override)\s+)*(class|interface|object|enum\s+class|fun)\s+([A-Za-z_][A-Za-z0-9_<>.]*)""")
+    private val javaCSharpRegex = Regex("""^\s*(?:(?:public|private|protected|internal|static|final|abstract|sealed|async|override|virtual)\s+)*(class|interface|enum|record|struct)\s+([A-Za-z_][A-Za-z0-9_]*)""")
+    private val javaMethodRegex = Regex("""^\s*(?:(?:public|private|protected|internal|static|final|abstract|async|override|synchronized)\s+)+[A-Za-z_][A-Za-z0-9_<>\[\]]*\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(""")
+    private val jsTsClassRegex = Regex("""^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?(class|interface|type|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)""")
+    private val jsTsFuncRegex = Regex("""^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)""")
+    private val pythonClassRegex = Regex("""^(\s*)class\s+([A-Za-z_][A-Za-z0-9_]*)""")
+    private val pythonDefRegex = Regex("""^(\s*)(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)""")
+    private val goRegex = Regex("""^\s*(?:func\s+(?:\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_]*)|type\s+([A-Za-z_][A-Za-z0-9_]*)\s+(struct|interface))""")
+    private val rustRegex = Regex("""^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(fn|struct|enum|trait|impl|mod)\s+([A-Za-z_][A-Za-z0-9_<>]*)""")
+    private val swiftRegex = Regex("""^\s*(?:(?:public|private|internal|fileprivate|open|static)\s+)*(class|struct|enum|protocol|func|extension)\s+([A-Za-z_][A-Za-z0-9_]*)""")
+    private val rubyRegex = Regex("""^(\s*)(class|module|def)\s+([A-Za-z_][A-Za-z0-9_?!:=.]*)""")
+    private val phpRegex = Regex("""^\s*(?:(?:public|private|protected|static|abstract|final)\s+)*(class|interface|trait|function)\s+([A-Za-z_][A-Za-z0-9_]*)""")
+    private val markdownHeadingRegex = Regex("""^(#{1,6})\s+(.+?)\s*#*$""")
+    private val tomlSectionRegex = Regex("""^\s*\[([^\]]+)\]""")
+    private val shellFuncRegex = Regex("""^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*\)\s*\{?""")
+
+    fun extract(lines: List<String>, language: Language): List<OutlineSymbol> {
+        val out = ArrayList<OutlineSymbol>()
+        for (i in lines.indices) {
+            val line = lines[i]
+            if (line.isBlank()) continue
+            when (language) {
+                Language.KOTLIN -> {
+                    kotlinRegex.find(line)?.let { m ->
+                        val kw = m.groupValues[1]
+                        val name = m.groupValues[2]
+                        val kind = when {
+                            kw.startsWith("interface") -> SymbolKind.INTERFACE
+                            kw == "fun" -> SymbolKind.FUNCTION
+                            else -> SymbolKind.CLASS
+                        }
+                        val level = indentLevel(line)
+                        out.add(OutlineSymbol(name, kind, i, level))
+                    }
+                }
+                Language.JAVA, Language.CSHARP, Language.CPP -> {
+                    val cls = javaCSharpRegex.find(line)
+                    if (cls != null) {
+                        val kw = cls.groupValues[1]
+                        val kind = if (kw == "interface") SymbolKind.INTERFACE else SymbolKind.CLASS
+                        out.add(OutlineSymbol(cls.groupValues[2], kind, i, indentLevel(line)))
+                    } else {
+                        javaMethodRegex.find(line)?.let { m ->
+                            val name = m.groupValues[1]
+                            if (name !in setOf("if", "for", "while", "switch", "catch")) {
+                                out.add(OutlineSymbol(name, SymbolKind.FUNCTION, i, indentLevel(line)))
+                            }
+                        }
+                    }
+                }
+                Language.JAVASCRIPT, Language.TYPESCRIPT -> {
+                    val cls = jsTsClassRegex.find(line)
+                    if (cls != null) {
+                        val kind = if (cls.groupValues[1] == "interface") SymbolKind.INTERFACE else SymbolKind.CLASS
+                        out.add(OutlineSymbol(cls.groupValues[2], kind, i, indentLevel(line)))
+                    } else {
+                        jsTsFuncRegex.find(line)?.let { m ->
+                            out.add(OutlineSymbol(m.groupValues[1], SymbolKind.FUNCTION, i, indentLevel(line)))
+                        }
+                    }
+                }
+                Language.PYTHON -> {
+                    pythonClassRegex.find(line)?.let { m ->
+                        out.add(OutlineSymbol(m.groupValues[2], SymbolKind.CLASS, i, m.groupValues[1].length / 4))
+                    } ?: pythonDefRegex.find(line)?.let { m ->
+                        out.add(OutlineSymbol(m.groupValues[2], SymbolKind.FUNCTION, i, m.groupValues[1].length / 4))
+                    }
+                }
+                Language.GO -> {
+                    goRegex.find(line)?.let { m ->
+                        val fnName = m.groupValues[1]
+                        val typeName = m.groupValues[2]
+                        if (fnName.isNotEmpty()) {
+                            out.add(OutlineSymbol(fnName, SymbolKind.FUNCTION, i, 0))
+                        } else if (typeName.isNotEmpty()) {
+                            val kind = if (m.groupValues[3] == "interface") SymbolKind.INTERFACE else SymbolKind.CLASS
+                            out.add(OutlineSymbol(typeName, kind, i, 0))
+                        }
+                    }
+                }
+                Language.RUST -> {
+                    rustRegex.find(line)?.let { m ->
+                        val kw = m.groupValues[1]
+                        val kind = when (kw) {
+                            "fn" -> SymbolKind.FUNCTION
+                            "trait" -> SymbolKind.INTERFACE
+                            else -> SymbolKind.CLASS
+                        }
+                        out.add(OutlineSymbol(m.groupValues[2], kind, i, indentLevel(line)))
+                    }
+                }
+                Language.SWIFT -> {
+                    swiftRegex.find(line)?.let { m ->
+                        val kw = m.groupValues[1]
+                        val kind = when (kw) {
+                            "func" -> SymbolKind.FUNCTION
+                            "protocol" -> SymbolKind.INTERFACE
+                            else -> SymbolKind.CLASS
+                        }
+                        out.add(OutlineSymbol(m.groupValues[2], kind, i, indentLevel(line)))
+                    }
+                }
+                Language.RUBY -> {
+                    rubyRegex.find(line)?.let { m ->
+                        val kw = m.groupValues[2]
+                        val kind = if (kw == "def") SymbolKind.FUNCTION else SymbolKind.CLASS
+                        out.add(OutlineSymbol(m.groupValues[3], kind, i, m.groupValues[1].length / 2))
+                    }
+                }
+                Language.PHP -> {
+                    phpRegex.find(line)?.let { m ->
+                        val kw = m.groupValues[1]
+                        val kind = when (kw) {
+                            "function" -> SymbolKind.FUNCTION
+                            "interface" -> SymbolKind.INTERFACE
+                            else -> SymbolKind.CLASS
+                        }
+                        out.add(OutlineSymbol(m.groupValues[2], kind, i, indentLevel(line)))
+                    }
+                }
+                Language.MARKDOWN -> {
+                    markdownHeadingRegex.find(line)?.let { m ->
+                        out.add(OutlineSymbol(m.groupValues[2], SymbolKind.HEADING, i, m.groupValues[1].length - 1))
+                    }
+                }
+                Language.TOML -> {
+                    tomlSectionRegex.find(line)?.let { m ->
+                        out.add(OutlineSymbol(m.groupValues[1], SymbolKind.SECTION, i, 0))
+                    }
+                }
+                Language.SHELL -> {
+                    shellFuncRegex.find(line)?.let { m ->
+                        out.add(OutlineSymbol(m.groupValues[1], SymbolKind.FUNCTION, i, 0))
+                    }
+                }
+                else -> {}
+            }
+        }
+        return out
+    }
+
+    private fun indentLevel(line: String): Int {
+        var spaces = 0
+        for (c in line) {
+            when (c) {
+                ' ' -> spaces++
+                '\t' -> spaces += 4
+                else -> break
+            }
+        }
+        return spaces / 4
+    }
+}
+
+object FoldExtractor {
+    private val indentLanguages = setOf(Language.PYTHON, Language.YAML, Language.RUBY)
+
+    fun extractFoldRegions(lines: List<String>, language: Language): List<FoldRegion> {
+        return if (language in indentLanguages) {
+            extractByIndent(lines)
+        } else {
+            extractByBraces(lines)
+        }
+    }
+
+    private fun extractByBraces(lines: List<String>): List<FoldRegion> {
+        val regions = ArrayList<FoldRegion>()
+        val stack = ArrayDeque<Pair<Int, Int>>() // startLine, level
+        for (i in lines.indices) {
+            val line = lines[i]
+            var inString = false
+            var quote = '"'
+            var j = 0
+            while (j < line.length) {
+                val c = line[j]
+                if (inString) {
+                    if (c == '\\') {
+                        j += 2
+                        continue
+                    } else if (c == quote) {
+                        inString = false
+                    }
+                } else {
+                    if (c == '/' && j + 1 < line.length && line[j + 1] == '/') break
+                    if (c == '"' || c == '\'') {
+                        inString = true
+                        quote = c
+                    } else if (c == '{') {
+                        stack.addLast(i to stack.size)
+                    } else if (c == '}') {
+                        if (stack.isNotEmpty()) {
+                            val (startLine, level) = stack.removeLast()
+                            if (i > startLine + 1) {
+                                regions.add(FoldRegion(startLine, i, level))
+                            }
+                        }
+                    }
+                }
+                j++
+            }
+        }
+        return regions.sortedBy { it.startLine }
+    }
+
+    private fun extractByIndent(lines: List<String>): List<FoldRegion> {
+        val regions = ArrayList<FoldRegion>()
+        val stack = ArrayDeque<Pair<Int, Int>>() // startLine, indentSpaces
+        for (i in lines.indices) {
+            val line = lines[i]
+            if (line.isBlank()) continue
+            val indent = line.takeWhile { it == ' ' || it == '\t' }.sumOf { if (it == '\t') 4 else 1 }
+            while (stack.isNotEmpty() && indent <= stack.last().second) {
+                val (startLine, _) = stack.removeLast()
+                var end = i - 1
+                while (end > startLine && lines[end].isBlank()) end--
+                if (end > startLine) {
+                    regions.add(FoldRegion(startLine, end, stack.size))
+                }
+            }
+            if (line.trimEnd().endsWith(":")) {
+                stack.addLast(i to indent)
+            }
+        }
+        while (stack.isNotEmpty()) {
+            val (startLine, _) = stack.removeLast()
+            var end = lines.lastIndex
+            while (end > startLine && lines[end].isBlank()) end--
+            if (end > startLine) {
+                regions.add(FoldRegion(startLine, end, stack.size))
+            }
+        }
+        return regions.sortedBy { it.startLine }
+    }
+}
