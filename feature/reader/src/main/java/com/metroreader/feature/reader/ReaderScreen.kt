@@ -1,6 +1,8 @@
 package com.metroreader.feature.reader
 
 import android.graphics.BitmapFactory
+import android.provider.Settings
+import android.webkit.WebView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -91,7 +93,9 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -137,6 +141,7 @@ import com.metroreader.feature.tree.QuickSwitcherSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
@@ -470,24 +475,46 @@ fun ReaderScreen(
         pendingRestorePos = prev.firstVisibleLine to prev.firstVisibleOffsetPx
     }
 
-    // Auto-scroll loop (smooth pixel scrolling)
+    // Auto-scroll loop (smooth pixel scrolling, or gentle line-step when reduce-motion is active)
     val density = LocalDensity.current
-    LaunchedEffect(isAutoScrolling, settings.autoScrollSpeedLpm, settings.fontSizeSp, settings.lineHeightMultiplier) {
+    val context = LocalContext.current
+    val reduceMotion = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) == 0f
+        }.getOrDefault(false)
+    }
+    LaunchedEffect(isAutoScrolling, settings.autoScrollSpeedLpm, settings.fontSizeSp, settings.lineHeightMultiplier, reduceMotion) {
         if (!isAutoScrolling) return@LaunchedEffect
         val lineHeightPx = with(density) { (settings.fontSizeSp * settings.lineHeightMultiplier).sp.toPx() }
-        var lastNanos = 0L
-        while (isAutoScrolling) {
-            withFrameNanos { frameNanos ->
-                if (lastNanos != 0L) {
-                    val dtSec = (frameNanos - lastNanos) / 1_000_000_000f
-                    val pxPerSec = (settings.autoScrollSpeedLpm / 60f) * lineHeightPx
-                    val dy = pxPerSec * dtSec
-                    val consumed = listState.dispatchRawDelta(dy)
-                    if (consumed < 0.01f && !listState.canScrollForward) {
-                        isAutoScrolling = false
-                    }
+        if (reduceMotion) {
+            while (isAutoScrolling) {
+                val intervalMs = (60_000L / settings.autoScrollSpeedLpm.coerceAtLeast(1)).coerceAtLeast(100L)
+                delay(intervalMs)
+                if (!isAutoScrolling) break
+                val consumed = listState.scrollBy(lineHeightPx)
+                if (consumed < 0.5f && !listState.canScrollForward) {
+                    isAutoScrolling = false
                 }
-                lastNanos = frameNanos
+            }
+        } else {
+            var lastNanos = 0L
+            while (isAutoScrolling) {
+                withFrameNanos { frameNanos ->
+                    if (lastNanos != 0L) {
+                        val dtSec = (frameNanos - lastNanos) / 1_000_000_000f
+                        val pxPerSec = (settings.autoScrollSpeedLpm / 60f) * lineHeightPx
+                        val dy = pxPerSec * dtSec
+                        val consumed = listState.dispatchRawDelta(dy)
+                        if (consumed < 0.01f && !listState.canScrollForward) {
+                            isAutoScrolling = false
+                        }
+                    }
+                    lastNanos = frameNanos
+                }
             }
         }
     }
@@ -1464,20 +1491,37 @@ private fun ImageFileViewer(
     path: VPath,
     palette: ReaderPalette
 ) {
+    val isSvg = remember(path) { path.name.endsWith(".svg", ignoreCase = true) }
     var bitmap by remember(path) { mutableStateOf<ImageBitmap?>(null) }
+    var svgContent by remember(path) { mutableStateOf<String?>(null) }
     var failed by remember(path) { mutableStateOf(false) }
 
-    LaunchedEffect(path) {
-        bitmap = withContext(Dispatchers.IO) {
-            runCatching {
-                fs.open(path).use { src ->
-                    src.openStream().use { stream ->
-                        BitmapFactory.decodeStream(stream)?.asImageBitmap()
+    LaunchedEffect(path, isSvg) {
+        failed = false
+        if (isSvg) {
+            svgContent = withContext(Dispatchers.IO) {
+                runCatching {
+                    fs.open(path).use { src ->
+                        src.openStream().use { stream ->
+                            val bytes = stream.readBytes()
+                            if (bytes.size <= 2 * 1024 * 1024) bytes.toString(Charsets.UTF_8) else null
+                        }
                     }
-                }
-            }.getOrNull()
+                }.getOrNull()
+            }
+            if (svgContent == null) failed = true
+        } else {
+            bitmap = withContext(Dispatchers.IO) {
+                runCatching {
+                    fs.open(path).use { src ->
+                        src.openStream().use { stream ->
+                            BitmapFactory.decodeStream(stream)?.asImageBitmap()
+                        }
+                    }
+                }.getOrNull()
+            }
+            if (bitmap == null) failed = true
         }
-        if (bitmap == null) failed = true
     }
 
     Box(
@@ -1487,7 +1531,33 @@ private fun ImageFileViewer(
         contentAlignment = Alignment.Center
     ) {
         val bmp = bitmap
+        val svg = svgContent
         when {
+            svg != null -> {
+                AndroidView(
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            settings.javaScriptEnabled = false
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = false
+                            settings.blockNetworkLoads = true
+                            settings.builtInZoomControls = true
+                            settings.displayZoomControls = false
+                            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                        }
+                    },
+                    update = { webView ->
+                        val html = """
+                            <!DOCTYPE html>
+                            <html><head><meta name="viewport" content="width=device-width,initial-scale=1"/>
+                            <style>html,body{margin:0;padding:16px;display:flex;align-items:center;justify-content:center;min-height:100vh;background:transparent;box-sizing:border-box;}svg{max-width:100%;height:auto;}</style>
+                            </head><body>$svg</body></html>
+                        """.trimIndent()
+                        webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
             bmp != null -> {
                 Image(
                     bitmap = bmp,
