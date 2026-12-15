@@ -156,8 +156,12 @@ class ZipFs private constructor(
                     runCatching { pfd?.close() }
                     throw ArchiveSafetyException(count, totalUncompressed)
                 }
-                // VPath.parse throws SecurityException on zip-slip ("..")
-                val parsed = VPath.parse(ze.name)
+                // VPath.parse throws SecurityException on zip-slip (".."); skip unsafe entries
+                val parsed = try {
+                    VPath.parse(ze.name)
+                } catch (_: SecurityException) {
+                    continue
+                }
                 if (!parsed.isRoot) {
                     rawEntries.add(parsed to ze)
                 }

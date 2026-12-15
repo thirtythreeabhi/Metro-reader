@@ -1,6 +1,7 @@
 package com.metroreader.feature.markdown
 
 import android.graphics.BitmapFactory
+import android.webkit.WebView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -59,13 +60,14 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.metroreader.core.design.CodeFontFamily
 import com.metroreader.core.design.LocalReaderPalette
 import com.metroreader.core.design.ReaderPalette
 import com.metroreader.core.highlight.Language
 import com.metroreader.core.highlight.LanguageDetector
 import com.metroreader.core.highlight.LexerState
-import com.metroreader.core.highlight.Lexers
+import com.metroreader.core.highlight.LexerRegistry
 import com.metroreader.core.vfs.VPath
 import com.metroreader.core.vfs.VirtualFs
 import kotlinx.coroutines.Dispatchers
@@ -398,25 +400,67 @@ private fun MarkdownImage(
     currentDir: VPath,
     palette: ReaderPalette
 ) {
+    val isSvg = remember(url) { url.substringBefore('?').endsWith(".svg", ignoreCase = true) }
     var bitmap by remember(url, fs, currentDir) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(url, fs, currentDir) {
+    var svgContent by remember(url, fs, currentDir) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(url, fs, currentDir, isSvg) {
         if (fs == null || url.startsWith("http://", true) || url.startsWith("https://", true)) {
             return@LaunchedEffect
         }
-        bitmap = withContext(Dispatchers.IO) {
-            runCatching {
-                val target = VPath.resolveLink(currentDir, url) ?: return@runCatching null
-                fs.open(target).use { source ->
-                    source.openStream().use { stream ->
-                        BitmapFactory.decodeStream(stream)?.asImageBitmap()
+        if (isSvg) {
+            svgContent = withContext(Dispatchers.IO) {
+                runCatching {
+                    val target = VPath.resolveLink(currentDir, url) ?: return@runCatching null
+                    fs.open(target).use { source ->
+                        source.openStream().use { stream ->
+                            val bytes = stream.readBytes()
+                            if (bytes.size <= 2 * 1024 * 1024) bytes.toString(Charsets.UTF_8) else null
+                        }
                     }
-                }
-            }.getOrNull()
+                }.getOrNull()
+            }
+        } else {
+            bitmap = withContext(Dispatchers.IO) {
+                runCatching {
+                    val target = VPath.resolveLink(currentDir, url) ?: return@runCatching null
+                    fs.open(target).use { source ->
+                        source.openStream().use { stream ->
+                            BitmapFactory.decodeStream(stream)?.asImageBitmap()
+                        }
+                    }
+                }.getOrNull()
+            }
         }
     }
 
     val bmp = bitmap
-    if (bmp != null) {
+    val svg = svgContent
+    if (svg != null) {
+        AndroidView(
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    settings.javaScriptEnabled = false
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    settings.blockNetworkLoads = true
+                    setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                }
+            },
+            update = { webView ->
+                val html = """
+                    <!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"/>
+                    <style>html,body{margin:0;padding:0;background:transparent;}svg{max-width:100%;height:auto;display:block;}</style>
+                    </head><body>$svg</body></html>
+                """.trimIndent()
+                webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(220.dp)
+                .clip(RoundedCornerShape(8.dp))
+        )
+    } else if (bmp != null) {
         Image(
             bitmap = bmp,
             contentDescription = alt.ifEmpty { url },
@@ -503,7 +547,7 @@ private fun InlineText(
 }
 
 private fun highlightCodeBlock(code: String, language: Language, palette: ReaderPalette): AnnotatedString {
-    val lexer = Lexers.forLanguage(language)
+    val lexer = LexerRegistry.forLanguage(language)
     val lines = code.split('\n')
     return buildAnnotatedString {
         var state = LexerState.INITIAL

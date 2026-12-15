@@ -1,0 +1,47 @@
+package com.metroreader.feature.markdown
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MarkdownParserTest {
+
+    @Test
+    fun `parses headings, task lists, tables, code blocks, and links`() {
+        val md = """
+            # Main Title
+
+            - [x] Done task
+            - [ ] Open task
+
+            | Col1 | Col2 |
+            | :--- | ---: |
+            | `a`  | **b** |
+
+            ```kotlin
+            val x = 1
+            ```
+
+            See [docs](docs/README.md).
+        """.trimIndent()
+
+        val blocks = MarkdownParser.parse(md)
+        assertTrue(blocks[0] is MdBlock.Heading)
+        assertEquals(1, (blocks[0] as MdBlock.Heading).level)
+
+        val list = blocks[1] as MdBlock.BulletList
+        assertEquals(true, list.items[0].checked)
+        assertEquals(false, list.items[1].checked)
+
+        val table = blocks[2] as MdBlock.Table
+        assertEquals(2, table.headers.size)
+        assertEquals(1, table.rows.size)
+
+        val code = blocks[3] as MdBlock.CodeBlock
+        assertEquals("kotlin", code.language)
+        assertEquals("val x = 1", code.code)
+
+        val para = blocks[4] as MdBlock.Paragraph
+        assertTrue(para.inlines.any { it is MdInline.Link && it.url == "docs/README.md" })
+    }
+}

@@ -15,6 +15,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
@@ -58,6 +61,7 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -95,7 +99,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -112,8 +121,9 @@ import com.metroreader.core.design.ReaderPalette
 import com.metroreader.core.highlight.Language
 import com.metroreader.core.highlight.LanguageDetector
 import com.metroreader.core.highlight.LexerState
-import com.metroreader.core.highlight.Lexers
+import com.metroreader.core.highlight.LexerRegistry
 import com.metroreader.core.highlight.TokenSpan
+import com.metroreader.core.outline.FoldExtractor
 import com.metroreader.core.outline.FoldRegion
 import com.metroreader.core.outline.OutlineExtractor
 import com.metroreader.core.outline.OutlineSymbol
@@ -179,7 +189,9 @@ fun ReaderScreen(
     var identifierLines by remember(currentPath) { mutableStateOf<List<Int>>(emptyList()) }
     var identifierIdx by remember(currentPath) { mutableIntStateOf(0) }
     var searchState by remember(currentPath) { mutableStateOf(SearchQueryState()) }
+    var volumeJumpOccurrences by remember(currentPath) { mutableStateOf(false) }
     var renderMarkdown by remember(currentPath) { mutableStateOf(true) }
+    var showLanguagePicker by remember { mutableStateOf(false) }
 
     var isAutoScrolling by remember { mutableStateOf(false) }
     var isTouchLocked by remember { mutableStateOf(false) }
@@ -221,6 +233,19 @@ fun ReaderScreen(
 
     LaunchedEffect(settings.orientationLocked) {
         onOrientationLockChanged(settings.orientationLocked)
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                isAutoScrolling = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     DisposableEffect(Unit) {
@@ -278,7 +303,7 @@ fun ReaderScreen(
                     OutlineExtractor.extract(allLinesForOutline, detectedLang)
                 } else emptyList()
                 val folds = if (allLinesForOutline.isNotEmpty()) {
-                    OutlineExtractor.extractFoldRegions(allLinesForOutline, detectedLang)
+                    FoldExtractor.extractFoldRegions(allLinesForOutline, detectedLang)
                 } else emptyList()
 
                 val saved = repository.loadPosition(root.rootId, currentPath.value)
@@ -319,23 +344,56 @@ fun ReaderScreen(
                 pendingRestorePos = 0 to 0
             }
 
-            // Background syntax highlighting pass (normal size tier only)
+            // Background syntax highlighting pass (normal size tier only, visible-window-first)
             if (loaded.fileKind == FileKind.TEXT &&
                 loaded.sizeTier == SizeTier.NORMAL &&
                 loaded.language != Language.PLAIN &&
-                allLines.isNotEmpty()
+                loaded.document != null &&
+                loaded.document.lineCount > 0
             ) {
+                val doc = loaded.document
+                val totalLines = doc.lineCount
                 launch(Dispatchers.Default) {
-                    val lexer = Lexers.forLanguage(loaded.language)
+                    val lexer = LexerRegistry.forLanguage(loaded.language)
+                    val lineStates = arrayOfNulls<LexerState>(totalLines + 1)
+                    lineStates[0] = LexerState.INITIAL
+                    val visStart = (pendingRestorePos?.first ?: listState.firstVisibleItemIndex).coerceIn(0, totalLines - 1)
+                    val visEnd = (visStart + 80).coerceAtMost(totalLines)
+
+                    // Lex up to visEnd first so the visible window is highlighted immediately
                     var state = LexerState.INITIAL
-                    val batch = HashMap<Int, List<TokenSpan>>(256)
-                    for (i in allLines.indices) {
-                        val lexed = lexer.lexLine(allLines[i], state)
+                    val visBatch = HashMap<Int, List<TokenSpan>>(128)
+                    for (i in 0 until visEnd) {
+                        val text = allLines.getOrNull(i) ?: doc.readLine(i).text
+                        val lexed = lexer.lexLine(text, state)
                         state = lexed.endState
+                        lineStates[i + 1] = state
+                        if (lexed.spans.isNotEmpty()) {
+                            visBatch[i] = lexed.spans
+                        }
+                        if (i >= visStart && (visBatch.size >= 40 || i == visEnd - 1)) {
+                            val snap = HashMap(visBatch)
+                            visBatch.clear()
+                            withContext(Dispatchers.Main) { spansByLine.putAll(snap) }
+                        }
+                    }
+                    if (visBatch.isNotEmpty()) {
+                        val snap = HashMap(visBatch)
+                        visBatch.clear()
+                        withContext(Dispatchers.Main) { spansByLine.putAll(snap) }
+                    }
+
+                    // Continue lexing remaining lines in batches
+                    val batch = HashMap<Int, List<TokenSpan>>(256)
+                    for (i in visEnd until totalLines) {
+                        val text = allLines.getOrNull(i) ?: doc.readLine(i).text
+                        val lexed = lexer.lexLine(text, state)
+                        state = lexed.endState
+                        lineStates[i + 1] = state
                         if (lexed.spans.isNotEmpty()) {
                             batch[i] = lexed.spans
                         }
-                        if (batch.size >= 200 || i == allLines.lastIndex) {
+                        if (batch.size >= 200 || i == totalLines - 1) {
                             val snapshot = HashMap(batch)
                             batch.clear()
                             withContext(Dispatchers.Main) {
@@ -350,20 +408,27 @@ fun ReaderScreen(
         }
     }
 
-    // Sibling and same-stem files for quick switcher
-    LaunchedEffect(currentPath, fs) {
+    // Sibling and same-stem files for quick switcher (including cross-directory matches when indexed)
+    LaunchedEffect(currentPath, fs, allProjectFiles) {
         withContext(Dispatchers.IO) {
             runCatching {
-                val parent = currentPath.parent()
+                val parent = currentPath.parent ?: VPath.ROOT
                 val siblings = fs.list(parent).filter { !it.isDirectory && it.path != currentPath }
                 val stem = currentPath.name.substringBeforeLast('.')
-                val stems = siblings.filter {
+                val pool = if (allProjectFiles.isNotEmpty()) {
+                    allProjectFiles.filter { !it.isDirectory && it.path != currentPath }
+                } else {
+                    siblings
+                }
+                val stems = pool.filter {
                     val otherStem = it.name.substringBeforeLast('.')
                     otherStem == stem ||
                         otherStem == "${stem}Test" ||
                         otherStem == "${stem}Tests" ||
                         stem == "${otherStem}Test" ||
-                        otherStem == "${stem}Spec"
+                        stem == "${otherStem}Tests" ||
+                        otherStem == "${stem}Spec" ||
+                        stem == "${otherStem}Spec"
                 }
                 siblingFiles = siblings
                 sameStemFiles = stems
@@ -487,16 +552,18 @@ fun ReaderScreen(
             ) == 0f
         }.getOrDefault(false)
     }
-    LaunchedEffect(isAutoScrolling, settings.autoScrollSpeedLpm, settings.fontSizeSp, settings.lineHeightMultiplier, reduceMotion) {
+    LaunchedEffect(isAutoScrolling, settings.autoScrollSpeedLpm, settings.fontSizeSp, settings.lineHeightMultiplier, reduceMotion, renderMarkdown, readyFile) {
         if (!isAutoScrolling) return@LaunchedEffect
+        val isMarkdownRendered = readyFile?.language == Language.MARKDOWN && renderMarkdown && readyFile.fullMarkdownText != null
+        val targetListState = if (isMarkdownRendered) mdListState else listState
         val lineHeightPx = with(density) { (settings.fontSizeSp * settings.lineHeightMultiplier).sp.toPx() }
         if (reduceMotion) {
             while (isAutoScrolling) {
                 val intervalMs = (60_000L / settings.autoScrollSpeedLpm.coerceAtLeast(1)).coerceAtLeast(100L)
                 delay(intervalMs)
                 if (!isAutoScrolling) break
-                val consumed = listState.scrollBy(lineHeightPx)
-                if (consumed < 0.5f && !listState.canScrollForward) {
+                val consumed = targetListState.scrollBy(lineHeightPx)
+                if (consumed < 0.5f && !targetListState.canScrollForward) {
                     isAutoScrolling = false
                 }
             }
@@ -508,8 +575,8 @@ fun ReaderScreen(
                         val dtSec = (frameNanos - lastNanos) / 1_000_000_000f
                         val pxPerSec = (settings.autoScrollSpeedLpm / 60f) * lineHeightPx
                         val dy = pxPerSec * dtSec
-                        val consumed = listState.dispatchRawDelta(dy)
-                        if (consumed < 0.01f && !listState.canScrollForward) {
+                        val consumed = targetListState.dispatchRawDelta(dy)
+                        if (consumed < 0.01f && !targetListState.canScrollForward) {
                             isAutoScrolling = false
                         }
                     }
@@ -541,7 +608,24 @@ fun ReaderScreen(
                 }
                 VolumeCommand.PageNext, VolumeCommand.PagePrev -> {
                     val isNext = cmd == VolumeCommand.PageNext
-                    if (readyFile?.language == Language.MARKDOWN && renderMarkdown && readyFile.fullMarkdownText != null) {
+                    if (volumeJumpOccurrences && (searchState.matchLines.isNotEmpty() || identifierLines.isNotEmpty())) {
+                        if (searchState.matchLines.isNotEmpty()) {
+                            val nextIdx = if (isNext) {
+                                (searchState.currentMatchIdx + 1) % searchState.matchLines.size
+                            } else {
+                                (searchState.currentMatchIdx - 1).let { if (it < 0) searchState.matchLines.lastIndex else it }
+                            }
+                            searchState = searchState.copy(currentMatchIdx = nextIdx)
+                            jumpToLine(searchState.matchLines[nextIdx])
+                        } else if (identifierLines.isNotEmpty()) {
+                            identifierIdx = if (isNext) {
+                                (identifierIdx + 1) % identifierLines.size
+                            } else {
+                                (identifierIdx - 1).let { if (it < 0) identifierLines.lastIndex else it }
+                            }
+                            jumpToLine(identifierLines[identifierIdx])
+                        }
+                    } else if (readyFile?.language == Language.MARKDOWN && renderMarkdown && readyFile.fullMarkdownText != null) {
                         val viewportPx = mdListState.layoutInfo.viewportSize.height.toFloat().coerceAtLeast(300f)
                         val delta = viewportPx * 0.85f * (if (isNext) 1f else -1f)
                         mdListState.scrollBy(delta)
@@ -587,11 +671,11 @@ fun ReaderScreen(
                     val children = fs.list(dir)
                     for (entry in children) {
                         if (entry.isDirectory) {
-                            if (settings.showIgnoredFiles || !gitIgnoreMatcher.isIgnored(entry.path.value, entry.name, true)) {
+                            if (!gitIgnoreMatcher.isIgnored(entry, settings.showIgnoredFiles)) {
                                 walk(entry.path, depth + 1)
                             }
                         } else {
-                            if (settings.showIgnoredFiles || !gitIgnoreMatcher.isIgnored(entry.path.value, entry.name, false)) {
+                            if (!gitIgnoreMatcher.isIgnored(entry, settings.showIgnoredFiles)) {
                                 collected.add(entry)
                             }
                         }
@@ -676,9 +760,9 @@ fun ReaderScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.background)
-            .pointerInput(isAutoScrolling) {
-                // Pause auto-scroll on any touch
-                if (isAutoScrolling) {
+            .pointerInput(isAutoScrolling, isTouchLocked) {
+                // Pause auto-scroll on any touch (only when not touch-locked)
+                if (isAutoScrolling && !isTouchLocked) {
                     awaitPointerEventScope {
                         while (true) {
                             val ev = awaitPointerEvent(PointerEventPass.Initial)
@@ -731,7 +815,7 @@ fun ReaderScreen(
                                 .horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val segments = currentPath.segments()
+                            val segments = currentPath.segments
                             Text(
                                 text = root.displayName,
                                 color = palette.textMuted,
@@ -823,7 +907,7 @@ fun ReaderScreen(
                                     MarkdownView(
                                         markdownText = file.fullMarkdownText,
                                         fs = fs,
-                                        currentDir = file.path.parent(),
+                                        currentDir = file.path.parent ?: VPath.ROOT,
                                         fontSizeSp = settings.fontSizeSp,
                                         listState = mdListState,
                                         onOpenRelativeLink = { target -> navigateTo(target) }
@@ -847,7 +931,26 @@ fun ReaderScreen(
                                             }
                                         }
 
-                                        Box(modifier = Modifier.weight(1f)) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .pointerInput(settings.fontSizeSp) {
+                                                    awaitEachGesture {
+                                                        awaitFirstDown(requireUnconsumed = false)
+                                                        do {
+                                                            val event = awaitPointerEvent()
+                                                            if (event.changes.count { it.pressed } >= 2) {
+                                                                val zoom = event.calculateZoom()
+                                                                if (zoom != 1f) {
+                                                                    val nextSize = (settings.fontSizeSp * zoom).coerceIn(10f, 22f)
+                                                                    scope.launch { repository.settings.setFontSize(nextSize) }
+                                                                    event.changes.forEach { it.consume() }
+                                                                }
+                                                            }
+                                                        } while (event.changes.any { it.pressed })
+                                                    }
+                                                }
+                                        ) {
                                             CodeViewerBody(
                                                 doc = file.document!!,
                                                 visibleLineIndices = visibleLineIndices,
@@ -940,8 +1043,17 @@ fun ReaderScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 6.dp)
                             )
+                            Text(
+                                text = if (volumeJumpOccurrences) "Vol:Hits" else "Vol:Page",
+                                color = if (volumeJumpOccurrences) palette.accent else palette.textMuted,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clickable { volumeJumpOccurrences = !volumeJumpOccurrences }
+                                    .padding(horizontal = 8.dp, vertical = 12.dp)
+                            )
                             IconButton(
-                                modifier = Modifier.size(32.dp),
+                                modifier = Modifier.size(48.dp),
                                 onClick = {
                                     if (isSearch) {
                                         val prev = (searchState.currentMatchIdx - 1).let {
@@ -957,10 +1069,10 @@ fun ReaderScreen(
                                     }
                                 }
                             ) {
-                                Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "Previous", modifier = Modifier.size(18.dp))
+                                Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "Previous", modifier = Modifier.size(20.dp))
                             }
                             IconButton(
-                                modifier = Modifier.size(32.dp),
+                                modifier = Modifier.size(48.dp),
                                 onClick = {
                                     if (isSearch) {
                                         val next = (searchState.currentMatchIdx + 1) % searchState.matchLines.size
@@ -972,15 +1084,15 @@ fun ReaderScreen(
                                     }
                                 }
                             ) {
-                                Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Next", modifier = Modifier.size(18.dp))
+                                Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Next", modifier = Modifier.size(20.dp))
                             }
                             IconButton(
-                                modifier = Modifier.size(32.dp),
+                                modifier = Modifier.size(48.dp),
                                 onClick = {
                                     if (isSearch) searchState = SearchQueryState() else selectIdentifier(null)
                                 }
                             ) {
-                                Icon(Icons.Outlined.Close, contentDescription = "Clear", modifier = Modifier.size(16.dp))
+                                Icon(Icons.Outlined.Close, contentDescription = "Clear", modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -1001,7 +1113,7 @@ fun ReaderScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = {
-                        treeInitialDir = currentPath.parent()
+                        treeInitialDir = currentPath.parent ?: VPath.ROOT
                         showTreeSheet = true
                     }) {
                         Icon(Icons.Outlined.AccountTree, contentDescription = "File tree", tint = palette.text)
@@ -1027,6 +1139,17 @@ fun ReaderScreen(
                     }
                     IconButton(onClick = { isTouchLocked = true }) {
                         Icon(Icons.Outlined.Lock, contentDescription = "Touch lock", tint = palette.text)
+                    }
+                    if (readyFile != null) {
+                        Text(
+                            text = readyFile.language.displayName,
+                            color = palette.accent,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .clickable { showLanguagePicker = true }
+                                .padding(horizontal = 6.dp, vertical = 12.dp)
+                        )
                     }
                     IconButton(onClick = { showOptionsSheet = true }) {
                         Icon(Icons.Outlined.MoreVert, contentDescription = "More options", tint = palette.text)
@@ -1113,7 +1236,7 @@ fun ReaderScreen(
 
     if (showBookmarksSheet) {
         BookmarksSheet(
-            bookmarks = fileBookmarks.ifEmpty { bookmarksForRoot },
+            bookmarks = bookmarksForRoot.sortedByDescending { it.relativePath == currentPath.value },
             onSelectBookmark = { bm ->
                 val p = VPath.parse(bm.relativePath)
                 navigateTo(p, targetLine = bm.lineNumber)
@@ -1180,6 +1303,37 @@ fun ReaderScreen(
             onDismiss = { showOptionsSheet = false }
         )
     }
+
+    if (showLanguagePicker && readyFile != null) {
+        AlertDialog(
+            onDismissRequest = { showLanguagePicker = false },
+            title = { Text("Override Language") },
+            text = {
+                LazyColumn(modifier = Modifier.height(340.dp)) {
+                    itemsIndexed(Language.entries) { _, lang ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    languageOverride = lang
+                                    showLanguagePicker = false
+                                }
+                                .padding(vertical = 10.dp, horizontal = 8.dp)
+                        ) {
+                            Text(
+                                text = lang.displayName,
+                                fontWeight = if (lang == readyFile.language) FontWeight.Bold else FontWeight.Normal,
+                                color = if (lang == readyFile.language) palette.accent else palette.text
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLanguagePicker = false }) { Text("Close") }
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1234,9 +1388,7 @@ private fun CodeViewerBody(
     SelectionContainer {
         LazyColumn(
             state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .then(if (!settings.softWrap) Modifier.horizontalScroll(horizontalScroll) else Modifier),
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp, end = 16.dp)
         ) {
             itemsIndexed(
@@ -1256,22 +1408,54 @@ private fun CodeViewerBody(
 
                 val loaded = textLine
                 val rawText = loaded?.text ?: ""
-                val displayText = remember(rawText, settings.tabWidth) {
-                    if (rawText.contains('\t')) rawText.replace("\t", " ".repeat(settings.tabWidth)) else rawText
+                val expanded = remember(rawText, settings.tabWidth, settings.showWhitespace) {
+                    buildExpandedLine(rawText, settings.tabWidth, settings.showWhitespace)
                 }
+                val displayText = expanded.displayText
                 val isActive = settings.readingRulerEnabled && lineNum == activeLine
                 val isFoldStart = foldMap.containsKey(lineNum)
                 val isFolded = lineNum in foldedLines
                 val isBookmarked = lineNum in bookmarkedLines
                 val spans = spansByLine[lineNum]
 
-                val annotated = remember(displayText, spans, selectedIdentifier, searchState.query, searchState.caseSensitive, searchState.wholeWord, palette) {
+                val annotated = remember(
+                    displayText,
+                    expanded,
+                    spans,
+                    selectedIdentifier,
+                    searchState.query,
+                    searchState.caseSensitive,
+                    searchState.wholeWord,
+                    settings.showWhitespace,
+                    palette
+                ) {
                     buildAnnotatedString {
                         append(displayText)
                         spans?.forEach { span ->
-                            val s = span.start.coerceIn(0, displayText.length)
-                            val e = span.end.coerceIn(s, displayText.length)
+                            val s = expanded.mapRawIndex(span.start).coerceIn(0, displayText.length)
+                            val e = expanded.mapRawIndex(span.end).coerceIn(s, displayText.length)
                             if (e > s) addStyle(palette.styleFor(span.type), s, e)
+                        }
+                        if (settings.showWhitespace) {
+                            expanded.whitespaceRanges.forEach { range ->
+                                if (range.first < range.last && range.last <= displayText.length) {
+                                    addStyle(SpanStyle(color = palette.gutterText.copy(alpha = 0.55f)), range.first, range.last)
+                                }
+                            }
+                            if (expanded.trailingStart < displayText.length) {
+                                addStyle(
+                                    SpanStyle(background = palette.occurrenceHighlight.copy(alpha = 0.25f)),
+                                    expanded.trailingStart,
+                                    displayText.length
+                                )
+                            }
+                            if (expanded.hasMixedIndent && expanded.leadingEnd > 0) {
+                                addStyle(
+                                    SpanStyle(background = palette.searchMatchHighlight.copy(alpha = 0.35f)),
+                                    0,
+                                    expanded.leadingEnd
+                                )
+                            }
                         }
                         identRegex?.findAll(displayText)?.forEach { m ->
                             addStyle(SpanStyle(background = palette.occurrenceHighlight), m.range.first, m.range.last + 1)
@@ -1282,9 +1466,9 @@ private fun CodeViewerBody(
                     }
                 }
 
-                val indentCols = remember(displayText) {
+                val indentCols = remember(displayText, settings.tabWidth) {
                     var c = 0
-                    while (c < displayText.length && displayText[c] == ' ') c++
+                    while (c < displayText.length && (displayText[c] == ' ' || displayText[c] == '·' || displayText[c] == '→')) c++
                     c / settings.tabWidth
                 }
 
@@ -1292,6 +1476,9 @@ private fun CodeViewerBody(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(if (isActive) palette.readingRulerBg else Color.Transparent)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "Line ${lineNum + 1}: $rawText"
+                        }
                         .padding(vertical = 1.dp),
                     verticalAlignment = Alignment.Top
                 ) {
@@ -1348,7 +1535,8 @@ private fun CodeViewerBody(
 
                     Column(
                         modifier = Modifier
-                            .weight(1f, fill = settings.softWrap)
+                            .weight(1f)
+                            .then(if (!settings.softWrap) Modifier.horizontalScroll(horizontalScroll) else Modifier)
                             .drawBehind {
                                 if (settings.showIndentGuides && indentCols > 0) {
                                     val stepPx = settings.tabWidth * charWidthPx
@@ -1601,6 +1789,80 @@ private fun BinaryFileCard(
             Text("${file.fileName} • $sizeLabel", style = MaterialTheme.typography.bodySmall, color = palette.textMuted)
         }
     }
+}
+
+private data class ExpandedLine(
+    val displayText: String,
+    val rawToDisplay: IntArray?,
+    val whitespaceRanges: List<IntRange>,
+    val trailingStart: Int,
+    val leadingEnd: Int,
+    val hasMixedIndent: Boolean
+) {
+    fun mapRawIndex(rawIdx: Int): Int {
+        val map = rawToDisplay ?: return rawIdx
+        return map[rawIdx.coerceIn(0, map.lastIndex)]
+    }
+}
+
+private fun buildExpandedLine(raw: String, tabWidth: Int, showWhitespace: Boolean): ExpandedLine {
+    if (!showWhitespace && !raw.contains('\t')) {
+        return ExpandedLine(raw, null, emptyList(), raw.length, 0, false)
+    }
+    val sb = StringBuilder(raw.length + 16)
+    val map = IntArray(raw.length + 1)
+    val wsRanges = ArrayList<IntRange>()
+    var hasTabInIndent = false
+    var hasSpaceInIndent = false
+    var inIndent = true
+    var leadingEnd = 0
+
+    for (i in raw.indices) {
+        map[i] = sb.length
+        val c = raw[i]
+        if (c == '\t') {
+            if (inIndent) hasTabInIndent = true
+            val start = sb.length
+            if (showWhitespace) {
+                sb.append('→')
+                repeat((tabWidth - 1).coerceAtLeast(0)) { sb.append(' ') }
+                wsRanges.add(start..(start + 1))
+            } else {
+                repeat(tabWidth) { sb.append(' ') }
+            }
+        } else if (c == ' ') {
+            if (inIndent) hasSpaceInIndent = true
+            val start = sb.length
+            if (showWhitespace) {
+                sb.append('·')
+                wsRanges.add(start..(start + 1))
+            } else {
+                sb.append(' ')
+            }
+        } else {
+            if (inIndent) {
+                inIndent = false
+                leadingEnd = sb.length
+            }
+            sb.append(c)
+        }
+    }
+    map[raw.length] = sb.length
+    val display = sb.toString()
+    var trailingStart = display.length
+    if (showWhitespace) {
+        while (trailingStart > 0 && (display[trailingStart - 1] == '·' || display[trailingStart - 1] == '→' || display[trailingStart - 1] == ' ')) {
+            trailingStart--
+        }
+    }
+    return ExpandedLine(
+        displayText = display,
+        rawToDisplay = map,
+        whitespaceRanges = wsRanges,
+        trailingStart = trailingStart,
+        leadingEnd = leadingEnd,
+        hasMixedIndent = hasTabInIndent && hasSpaceInIndent
+    )
 }
 
 private fun extractIdentifierAt(line: String, index: Int): String? {

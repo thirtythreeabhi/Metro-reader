@@ -146,7 +146,7 @@ object OutlineExtractor {
                 }
                 Language.MARKDOWN -> {
                     markdownHeadingRegex.find(line)?.let { m ->
-                        out.add(OutlineSymbol(m.groupValues[2], SymbolKind.HEADING, i, m.groupValues[1].length - 1))
+                        out.add(OutlineSymbol(m.groupValues[2], SymbolKind.HEADING, i, m.groupValues[1].length))
                     }
                 }
                 Language.TOML -> {
@@ -179,14 +179,37 @@ object OutlineExtractor {
 }
 
 object FoldExtractor {
-    private val indentLanguages = setOf(Language.PYTHON, Language.YAML, Language.RUBY)
+    private val indentLanguages = setOf(Language.PYTHON, Language.YAML)
+    private val rubyStartRegex = Regex("""^\s*(?:class|module|def|if|unless|case|while|until|for|begin)\b|.*\bdo\s*(?:\|[^|]*\|)?\s*$""")
+    private val rubyEndRegex = Regex("""^\s*end\b""")
 
     fun extractFoldRegions(lines: List<String>, language: Language): List<FoldRegion> {
-        return if (language in indentLanguages) {
-            extractByIndent(lines)
-        } else {
-            extractByBraces(lines)
+        return when (language) {
+            in indentLanguages -> extractByIndent(lines)
+            Language.RUBY -> extractRuby(lines)
+            else -> extractByBraces(lines)
         }
+    }
+
+    private fun extractRuby(lines: List<String>): List<FoldRegion> {
+        val regions = ArrayList<FoldRegion>()
+        val stack = ArrayDeque<Pair<Int, Int>>() // startLine, level
+        for (i in lines.indices) {
+            val line = lines[i]
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+            if (rubyEndRegex.containsMatchIn(trimmed)) {
+                if (stack.isNotEmpty()) {
+                    val (startLine, level) = stack.removeLast()
+                    if (i > startLine + 1) {
+                        regions.add(FoldRegion(startLine, i, level))
+                    }
+                }
+            } else if (rubyStartRegex.containsMatchIn(trimmed)) {
+                stack.addLast(i to stack.size)
+            }
+        }
+        return regions.sortedBy { it.startLine }
     }
 
     private fun extractByBraces(lines: List<String>): List<FoldRegion> {
@@ -234,7 +257,12 @@ object FoldExtractor {
         for (i in lines.indices) {
             val line = lines[i]
             if (line.isBlank()) continue
-            val indent = line.takeWhile { it == ' ' || it == '\t' }.sumOf { if (it == '\t') 4 else 1 }
+            var indent = 0
+            for (c in line) {
+                if (c == ' ') indent++
+                else if (c == '\t') indent += 4
+                else break
+            }
             while (stack.isNotEmpty() && indent <= stack.last().second) {
                 val (startLine, _) = stack.removeLast()
                 var end = i - 1

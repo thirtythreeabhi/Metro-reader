@@ -1,0 +1,1 @@
+# Metro Reader ProGuard rules

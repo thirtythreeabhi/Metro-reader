@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Settings
@@ -50,14 +51,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.metroreader.core.design.LocalReaderPalette
 import com.metroreader.data.ProjectRootEntity
+import com.metroreader.data.RecentFileEntity
 import com.metroreader.data.RootSourceType
 
 @Composable
 fun LibraryScreen(
     roots: List<ProjectRootEntity>,
+    recentFiles: List<RecentFileEntity> = emptyList(),
     onOpenFolder: () -> Unit,
     onOpenFileOrArchive: () -> Unit,
     onOpenRoot: (ProjectRootEntity, Boolean) -> Unit, // (root, resumeLast)
+    onOpenRecent: (RecentFileEntity) -> Unit = {},
     onRelinkRoot: (ProjectRootEntity) -> Unit,
     onRemoveRoot: (ProjectRootEntity) -> Unit,
     onOpenSettings: () -> Unit
@@ -147,6 +151,58 @@ fun LibraryScreen(
                                 onRelink = { onRelinkRoot(root) },
                                 onLongPress = { rootToDelete = root }
                             )
+                        }
+                        if (recentFiles.isNotEmpty()) {
+                            item {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = "Recent Files",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.accent,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                                )
+                            }
+                            items(recentFiles.take(15), key = { "rec:${it.rootId}:${it.relativePath}" }) { rec ->
+                                val rootName = roots.firstOrNull { it.rootId == rec.rootId }?.displayName ?: "Project"
+                                Surface(
+                                    onClick = { onOpenRecent(rec) },
+                                    color = palette.surface,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.History,
+                                            contentDescription = null,
+                                            tint = palette.textMuted,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = rec.fileName,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = palette.text,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "$rootName • ${rec.relativePath}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.textMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

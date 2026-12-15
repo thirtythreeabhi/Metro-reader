@@ -27,4 +27,40 @@ class HighlightTest {
         assertTrue(line2.spans.any { it.type == TokenType.KEYWORD })
         assertTrue(line2.spans.any { it.type == TokenType.NUMBER })
     }
+
+    @Test
+    fun `Python lexer handles triple-quoted multiline strings and decorators`() {
+        val lexer = LexerRegistry.forLanguage(Language.PYTHON)
+        val dec = lexer.lexLine("@dataclass", LexerState.INITIAL)
+        assertTrue(dec.spans.any { it.type == TokenType.ANNOTATION })
+
+        val line1 = lexer.lexLine("doc = \"\"\"hello", LexerState.INITIAL)
+        assertEquals(LexerState.MODE_TRIPLE_DOUBLE_QUOTE, line1.endState.mode)
+        val line2 = lexer.lexLine("world\"\"\"", line1.endState)
+        assertEquals(LexerState.MODE_NORMAL, line2.endState.mode)
+        assertTrue(line2.spans.any { it.type == TokenType.STRING })
+    }
+
+    @Test
+    fun `HTML lexer preserves multiline comments`() {
+        val lexer = LexerRegistry.forLanguage(Language.HTML)
+        val l1 = lexer.lexLine("<!-- start", LexerState.INITIAL)
+        assertEquals(LexerState.MODE_HTML_COMMENT, l1.endState.mode)
+        val l2 = lexer.lexLine("end --><div>", l1.endState)
+        assertEquals(LexerState.MODE_NORMAL, l2.endState.mode)
+        assertTrue(l2.spans.any { it.type == TokenType.COMMENT })
+        assertTrue(l2.spans.any { it.type == TokenType.KEYWORD })
+    }
+
+    @Test
+    fun `JSON and SQL lexers highlight keys, booleans, and case-insensitive keywords`() {
+        val json = LexerRegistry.forLanguage(Language.JSON).lexLine("""  "name": "metro", "ok": true""", LexerState.INITIAL)
+        assertTrue(json.spans.any { it.type == TokenType.TYPE })
+        assertTrue(json.spans.any { it.type == TokenType.STRING })
+        assertTrue(json.spans.any { it.type == TokenType.KEYWORD })
+
+        val sql = LexerRegistry.forLanguage(Language.SQL).lexLine("select id from users -- comment", LexerState.INITIAL)
+        assertTrue(sql.spans.any { it.type == TokenType.KEYWORD })
+        assertTrue(sql.spans.any { it.type == TokenType.COMMENT })
+    }
 }

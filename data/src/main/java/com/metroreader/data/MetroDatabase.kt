@@ -145,14 +145,35 @@ interface BookmarkDao {
     suspend fun deleteForRoot(rootId: String)
 }
 
+@Entity(tableName = "archive_indices")
+data class ArchiveIndexEntity(
+    @PrimaryKey val rootId: String,
+    val collapsedRootName: String?,
+    val entriesJson: String,
+    val updatedEpochMs: Long
+)
+
+@Dao
+interface ArchiveIndexDao {
+    @Query("SELECT * FROM archive_indices WHERE rootId = :rootId")
+    suspend fun get(rootId: String): ArchiveIndexEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: ArchiveIndexEntity)
+
+    @Query("DELETE FROM archive_indices WHERE rootId = :rootId")
+    suspend fun deleteForRoot(rootId: String)
+}
+
 @Database(
     entities = [
         ProjectRootEntity::class,
         ReadingPositionEntity::class,
         RecentFileEntity::class,
-        BookmarkEntity::class
+        BookmarkEntity::class,
+        ArchiveIndexEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class MetroDatabase : RoomDatabase() {
@@ -160,6 +181,7 @@ abstract class MetroDatabase : RoomDatabase() {
     abstract fun readingPositionDao(): ReadingPositionDao
     abstract fun recentFileDao(): RecentFileDao
     abstract fun bookmarkDao(): BookmarkDao
+    abstract fun archiveIndexDao(): ArchiveIndexDao
 
     companion object {
         fun create(context: Context): MetroDatabase =

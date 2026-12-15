@@ -9,11 +9,14 @@ import com.metroreader.core.vfs.ArchiveCacheManager
 import com.metroreader.core.vfs.SafFolderFs
 import com.metroreader.core.vfs.SingleFileFs
 import com.metroreader.core.vfs.TarGzFs
+import com.metroreader.core.vfs.TarIndexRecord
 import com.metroreader.core.vfs.VirtualFs
 import com.metroreader.core.vfs.ZipFs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.security.MessageDigest
 
 class MetroRepository(
@@ -26,6 +29,7 @@ class MetroRepository(
     private val posDao = db.readingPositionDao()
     private val recentDao = db.recentFileDao()
     private val bookmarkDao = db.bookmarkDao()
+    private val archiveIndexDao = db.archiveIndexDao()
 
     fun observeRoots(): Flow<List<ProjectRootEntity>> = rootDao.observeAll()
     fun observeAllRecents(): Flow<List<RecentFileEntity>> = recentDao.observeAll()
@@ -102,6 +106,31 @@ class MetroRepository(
         updated
     }
 
+    suspend fun findMatchingArchiveRoot(docUri: Uri, existingRoots: List<ProjectRootEntity>): ProjectRootEntity? = withContext(Dispatchers.IO) {
+        val (name, _) = queryDisplayNameAndSize(docUri)
+        val lower = name.lowercase()
+        val sourceType = when {
+            lower.endsWith(".zip") -> RootSourceType.ZIP
+            lower.endsWith(".tar.gz") || lower.endsWith(".tgz") -> RootSourceType.TAR_GZ
+            else -> return@withContext null
+        }
+        val candidateRootId = hashId("${sourceType.name}:$docUri")
+        if (existingRoots.any { it.rootId == candidateRootId }) return@withContext null
+        val normalized = normalizeProjectName(name)
+        if (normalized.isBlank()) return@withContext null
+        existingRoots.firstOrNull { root ->
+            root.sourceType == sourceType.name && normalizeProjectName(root.displayName) == normalized
+        }
+    }
+
+    private fun normalizeProjectName(fileName: String): String {
+        var s = fileName.lowercase()
+        s = s.removeSuffix(".tar.gz").removeSuffix(".tgz").removeSuffix(".zip")
+        s = s.replace(Regex("""\s*\(\d+\)$"""), "")
+        s = s.replace(Regex("""-(main|master)$"""), "")
+        return s.trim()
+    }
+
     suspend fun removeRoot(root: ProjectRootEntity) = withContext(Dispatchers.IO) {
         runCatching {
             val uri = Uri.parse(root.uriString)
@@ -111,11 +140,13 @@ class MetroRepository(
         posDao.deleteForRoot(root.rootId)
         recentDao.deleteForRoot(root.rootId)
         bookmarkDao.deleteForRoot(root.rootId)
+        archiveIndexDao.deleteForRoot(root.rootId)
     }
 
     suspend fun openVirtualFs(
         root: ProjectRootEntity,
-        confirmLargeArchive: Boolean = false
+        confirmLargeArchive: Boolean = false,
+        onCopyProgress: ((bytesCopied: Long, totalBytes: Long?) -> Unit)? = null
     ): VirtualFs = withContext(Dispatchers.IO) {
         val uri = Uri.parse(root.uriString)
         val type = runCatching { RootSourceType.valueOf(root.sourceType) }.getOrDefault(RootSourceType.SINGLE_FILE)
@@ -128,8 +159,20 @@ class MetroRepository(
                     }
                     SafFolderFs(context, uri, root.rootId, cacheManager)
                 }
-                RootSourceType.ZIP -> ZipFs.openUri(context, uri, root.rootId, cacheManager, confirmLargeArchive)
-                RootSourceType.TAR_GZ -> TarGzFs.openUri(context, uri, root.rootId, cacheManager, confirmLargeArchive)
+                RootSourceType.ZIP -> ZipFs.openUri(context, uri, root.rootId, cacheManager, confirmLargeArchive, onCopyProgress)
+                RootSourceType.TAR_GZ -> {
+                    val cachedIndex = archiveIndexDao.get(root.rootId)
+                    if (cachedIndex != null) {
+                        val records = decodeTarRecords(cachedIndex.entriesJson)
+                        if (records.isNotEmpty()) {
+                            TarGzFs.restoreFromIndex(context, uri, root.rootId, cacheManager, cachedIndex.collapsedRootName, records)
+                        } else {
+                            streamAndCacheTarGz(uri, root.rootId, confirmLargeArchive)
+                        }
+                    } else {
+                        streamAndCacheTarGz(uri, root.rootId, confirmLargeArchive)
+                    }
+                }
                 RootSourceType.SINGLE_FILE -> SingleFileFs(context, uri, root.rootId, cacheManager)
             }
             if (root.isUnavailable) {
@@ -142,6 +185,52 @@ class MetroRepository(
             throw e
         }
     }
+
+    private suspend fun streamAndCacheTarGz(uri: Uri, rootId: String, confirmLargeArchive: Boolean): TarGzFs {
+        val fs = TarGzFs.openUri(context, uri, rootId, cacheManager, confirmLargeArchive)
+        val json = encodeTarRecords(fs.indexRecords)
+        archiveIndexDao.upsert(
+            ArchiveIndexEntity(
+                rootId = rootId,
+                collapsedRootName = fs.collapsedRootName,
+                entriesJson = json,
+                updatedEpochMs = System.currentTimeMillis()
+            )
+        )
+        return fs
+    }
+
+    private fun encodeTarRecords(records: List<TarIndexRecord>): String {
+        val arr = JSONArray()
+        for (r in records) {
+            val obj = JSONObject()
+            obj.put("n", r.rawName)
+            obj.put("d", r.isDir)
+            obj.put("s", r.size)
+            obj.put("m", r.modMs)
+            if (r.cachedFilePath != null) obj.put("c", r.cachedFilePath)
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
+
+    private fun decodeTarRecords(json: String): List<TarIndexRecord> = runCatching {
+        val arr = JSONArray(json)
+        val out = ArrayList<TarIndexRecord>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            out.add(
+                TarIndexRecord(
+                    rawName = obj.getString("n"),
+                    isDir = obj.getBoolean("d"),
+                    size = obj.getLong("s"),
+                    modMs = obj.getLong("m"),
+                    cachedFilePath = if (obj.has("c")) obj.getString("c") else null
+                )
+            )
+        }
+        out
+    }.getOrDefault(emptyList())
 
     suspend fun recordFileOpened(rootId: String, relativePath: String, fileName: String) {
         val now = System.currentTimeMillis()

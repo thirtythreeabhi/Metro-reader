@@ -12,7 +12,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -47,7 +46,17 @@ class VPathAndArchiveTest {
     }
 
     @Test
-    fun `ZipFs auto-collapses single GitHub root and skips zip-slip entries`() = runTest {
+    fun `NaturalSort orders directories first and numbers naturally`() {
+        val entries = listOf(
+            VEntry(VPath.parse("file10.kt"), "file10.kt", false, 1, null),
+            VEntry(VPath.parse("file2.kt"), "file2.kt", false, 1, null),
+            VEntry(VPath.parse("z_dir"), "z_dir", true, null, null)
+        ).sortedWith(NaturalSort.entryComparator)
+        assertEquals(listOf("z_dir", "file2.kt", "file10.kt"), entries.map { it.name })
+    }
+
+    @Test
+    fun `ZipFs auto-collapses single GitHub root, skips zip-slip, and keeps nested archives as files`() = runTest {
         val zipFile = tempFolder.newFile("repo-main.zip")
         ZipOutputStream(zipFile.outputStream()).use { zos ->
             zos.putNextEntry(ZipEntry("repo-main/README.md"))
@@ -56,6 +65,10 @@ class VPathAndArchiveTest {
 
             zos.putNextEntry(ZipEntry("repo-main/src/Main.kt"))
             zos.write("fun main() {}\n".toByteArray())
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("repo-main/libs/nested.zip"))
+            zos.write(byteArrayOf(0x50, 0x4B, 0x03, 0x04))
             zos.closeEntry()
 
             // Malicious entry should be ignored safely
@@ -68,9 +81,13 @@ class VPathAndArchiveTest {
         assertEquals("repo-main", fs.collapsedRootName)
 
         val rootEntries = fs.list(VPath.ROOT)
-        assertEquals(listOf("src", "README.md"), rootEntries.map { it.name })
+        assertEquals(listOf("libs", "src", "README.md"), rootEntries.map { it.name })
         assertTrue(rootEntries[0].isDirectory)
-        assertFalse(rootEntries[1].isDirectory)
+        assertFalse(rootEntries[2].isDirectory)
+
+        val nested = fs.stat(VPath.parse("libs/nested.zip"))
+        assertNotNull(nested)
+        assertFalse(nested!!.isDirectory)
 
         val readme = fs.open(VPath.parse("README.md")).use { src ->
             src.openStream().bufferedReader().readText()

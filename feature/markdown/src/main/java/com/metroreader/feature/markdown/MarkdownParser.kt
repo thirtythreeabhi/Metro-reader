@@ -66,9 +66,10 @@ object MarkdownParser {
             }
 
             // Heading
-            headingRegex.matchEntire(trimmed)?.let { m ->
-                val level = m.groupValues[1].length
-                blocks.add(MdBlock.Heading(level, parseInlines(m.groupValues[2])))
+            val headingMatch = headingRegex.matchEntire(trimmed)
+            if (headingMatch != null) {
+                val level = headingMatch.groupValues[1].length
+                blocks.add(MdBlock.Heading(level, parseInlines(headingMatch.groupValues[2])))
                 i++
                 continue
             }
@@ -81,8 +82,9 @@ object MarkdownParser {
             }
 
             // Standalone image
-            imageLineRegex.matchEntire(trimmed)?.let { m ->
-                blocks.add(MdBlock.Image(m.groupValues[1], m.groupValues[2]))
+            val imgMatch = imageLineRegex.matchEntire(trimmed)
+            if (imgMatch != null) {
+                blocks.add(MdBlock.Image(imgMatch.groupValues[1], imgMatch.groupValues[2]))
                 i++
                 continue
             }

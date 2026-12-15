@@ -71,6 +71,10 @@ class GitIgnoreMatcher(gitignoreLines: List<String> = emptyList()) {
     }
 
     companion object {
+        val EMPTY = GitIgnoreMatcher()
+
+        fun parse(text: String): GitIgnoreMatcher = GitIgnoreMatcher(text.lines())
+
         val DEFAULT_IGNORED_DIRS = setOf(
             ".git", "node_modules", "build", "dist", ".gradle", "__pycache__", "target", "vendor"
         )

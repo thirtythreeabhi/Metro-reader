@@ -9,13 +9,22 @@ import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 import java.io.File
 import java.io.InputStream
 
+data class TarIndexRecord(
+    val rawName: String,
+    val isDir: Boolean,
+    val size: Long,
+    val modMs: Long,
+    val cachedFilePath: String?
+)
+
 class TarGzFs private constructor(
     override val rootId: String,
     private val streamOpener: () -> InputStream,
     private val cacheManager: ArchiveCacheManager,
     val collapsedRootName: String?,
     private val dirIndex: Map<VPath, List<VEntry>>,
-    private val entryIndex: Map<VPath, IndexedTarEntry>
+    private val entryIndex: Map<VPath, IndexedTarEntry>,
+    val indexRecords: List<TarIndexRecord>
 ) : VirtualFs {
 
     private data class IndexedTarEntry(
@@ -115,13 +124,18 @@ class TarGzFs private constructor(
                     ) {
                         throw ArchiveSafetyException(count, totalUncompressed)
                     }
-                    val parsed = VPath.parse(entry.name)
+                    val parsed = try {
+                        VPath.parse(entry.name)
+                    } catch (_: SecurityException) {
+                        continue
+                    }
                     if (parsed.isRoot) continue
 
                     var cachedFile: File? = null
                     if (!entry.isDirectory &&
                         size <= ArchiveCacheManager.TAR_SMALL_ENTRY_LIMIT_BYTES &&
-                        cachedTotal + size <= ArchiveCacheManager.MAX_TAR_ENTRY_CACHE_BYTES
+                        cachedTotal + size <= ArchiveCacheManager.MAX_TAR_ENTRY_CACHE_BYTES &&
+                        isLikelyTextEntry(entry.name)
                     ) {
                         val target = cacheManager.getTarEntryFile(rootKey, entry.name)
                         target.outputStream().use { out -> tar.copyTo(out) }
@@ -146,7 +160,41 @@ class TarGzFs private constructor(
                 rawList.map { it.parsedPath to it.isDir }
             )
 
-            val entryIndex = HashMap<VPath, IndexedTarEntry>(rawList.size)
+            val records = rawList.map {
+                TarIndexRecord(
+                    rawName = it.rawName,
+                    isDir = it.isDir,
+                    size = it.size,
+                    modMs = it.modMs,
+                    cachedFilePath = it.cachedFile?.absolutePath
+                )
+            }
+            return buildFromRecords(rootId, opener, cacheManager, singleRoot, records)
+        }
+
+        fun restoreFromIndex(
+            context: Context,
+            uri: Uri,
+            rootId: String,
+            cacheManager: ArchiveCacheManager,
+            collapsedRootName: String?,
+            records: List<TarIndexRecord>
+        ): TarGzFs {
+            val opener = {
+                context.contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("Cannot open tar.gz URI: $uri")
+            }
+            return buildFromRecords(rootId, opener, cacheManager, collapsedRootName, records)
+        }
+
+        private fun buildFromRecords(
+            rootId: String,
+            opener: () -> InputStream,
+            cacheManager: ArchiveCacheManager,
+            singleRoot: String?,
+            records: List<TarIndexRecord>
+        ): TarGzFs {
+            val entryIndex = HashMap<VPath, IndexedTarEntry>(records.size)
             val dirChildren = HashMap<VPath, MutableMap<String, VEntry>>()
 
             fun ensureDir(dirPath: VPath, modMs: Long?) {
@@ -160,22 +208,25 @@ class TarGzFs private constructor(
                 }
             }
 
-            for (meta in rawList) {
+            for (rec in records) {
+                val parsed = runCatching { VPath.parse(rec.rawName) }.getOrNull() ?: continue
+                if (parsed.isRoot) continue
                 val collapsed = if (singleRoot != null) {
-                    val segs = meta.parsedPath.segments
+                    val segs = parsed.segments
                     if (segs.size <= 1) continue
                     VPath.parse(segs.drop(1).joinToString("/"))
                 } else {
-                    meta.parsedPath
+                    parsed
                 }
-                val modMs = meta.modMs.takeIf { it > 0 }
-                if (meta.isDir) {
+                val modMs = rec.modMs.takeIf { it > 0 }
+                if (rec.isDir) {
                     ensureDir(collapsed, modMs)
                 } else {
                     val parent = collapsed.parent ?: VPath.ROOT
                     ensureDir(parent, null)
-                    val vEntry = VEntry(collapsed, collapsed.name, isDirectory = false, sizeBytes = meta.size, modifiedEpochMs = modMs)
-                    entryIndex[collapsed] = IndexedTarEntry(vEntry, meta.rawName, meta.cachedFile)
+                    val vEntry = VEntry(collapsed, collapsed.name, isDirectory = false, sizeBytes = rec.size, modifiedEpochMs = modMs)
+                    val cached = rec.cachedFilePath?.let { File(it) }?.takeIf { it.exists() }
+                    entryIndex[collapsed] = IndexedTarEntry(vEntry, rec.rawName, cached)
                     dirChildren.getOrPut(parent) { HashMap() }[vEntry.name] = vEntry
                 }
             }
@@ -191,8 +242,21 @@ class TarGzFs private constructor(
                 cacheManager = cacheManager,
                 collapsedRootName = singleRoot,
                 dirIndex = sortedDirIndex,
-                entryIndex = entryIndex
+                entryIndex = entryIndex,
+                indexRecords = records
             )
+        }
+
+        private val binaryExtensions = setOf(
+            "png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "pdf",
+            "zip", "tar", "gz", "tgz", "7z", "rar", "jar", "war", "aar",
+            "so", "dll", "exe", "dylib", "class", "o", "a", "wasm", "ttf", "otf", "woff", "woff2",
+            "mp3", "mp4", "wav", "ogg", "mov", "avi", "bin", "dat", "db", "sqlite"
+        )
+
+        private fun isLikelyTextEntry(name: String): Boolean {
+            val ext = name.substringAfterLast('.', "").lowercase()
+            return ext !in binaryExtensions
         }
     }
 }

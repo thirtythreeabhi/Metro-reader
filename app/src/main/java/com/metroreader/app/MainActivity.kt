@@ -14,9 +14,16 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -26,9 +33,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import com.metroreader.core.design.MetroReaderTheme
 import com.metroreader.core.vfs.ArchiveSafetyException
 import com.metroreader.core.vfs.SingleFileFs
@@ -72,13 +81,19 @@ class MainActivity : ComponentActivity() {
         setContent {
             val settings by repository.settings.settings.collectAsState(initial = ReaderSettings())
             val roots by repository.observeRoots().collectAsState(initial = emptyList())
+            val allRecents by repository.observeAllRecents().collectAsState(initial = emptyList())
             val incomingUri by incomingUriFlow.collectAsState()
             val scope = rememberCoroutineScope()
 
             var activeSession by remember { mutableStateOf<ActiveReaderSession?>(null) }
+            var savedRootId by rememberSaveable { mutableStateOf<String?>(null) }
+            var savedFilePath by rememberSaveable { mutableStateOf<String?>(null) }
+            var userExitedToLibrary by rememberSaveable { mutableStateOf(false) }
             var showSettings by remember { mutableStateOf(false) }
             var isLoadingProject by remember { mutableStateOf(false) }
+            var copyProgressBytes by remember { mutableStateOf<Long?>(null) }
             var pendingLargeArchive by remember { mutableStateOf<Pair<ProjectRootEntity, Boolean>?>(null) }
+            var pendingSameProjectMatch by remember { mutableStateOf<Pair<Uri, ProjectRootEntity>?>(null) }
             var errorMessage by remember { mutableStateOf<String?>(null) }
             var rootToRelink by remember { mutableStateOf<ProjectRootEntity?>(null) }
 
@@ -90,17 +105,30 @@ class MainActivity : ComponentActivity() {
                 volumeKeyController.longPressOutlineJump = settings.volumeLongPressOutlineJump
             }
 
-            fun openRoot(root: ProjectRootEntity, resumeLast: Boolean, confirmLarge: Boolean = false) {
+            fun openRoot(
+                root: ProjectRootEntity,
+                resumeLast: Boolean,
+                confirmLarge: Boolean = false,
+                explicitPath: VPath? = null
+            ) {
                 scope.launch {
                     isLoadingProject = true
+                    copyProgressBytes = null
                     try {
-                        val fs = repository.openVirtualFs(root, confirmLargeArchive = confirmLarge)
-                        val initialPath = withContext(Dispatchers.IO) {
+                        val fs = repository.openVirtualFs(
+                            root = root,
+                            confirmLargeArchive = confirmLarge,
+                            onCopyProgress = { copied, _ -> copyProgressBytes = copied }
+                        )
+                        val initialPath = explicitPath ?: withContext(Dispatchers.IO) {
                             resolveInitialPath(fs, root, resumeLast)
                         }
                         if (initialPath == null) {
                             errorMessage = "No readable files found in ${root.displayName}."
                         } else {
+                            userExitedToLibrary = false
+                            savedRootId = root.rootId
+                            savedFilePath = initialPath.value
                             activeSession = ActiveReaderSession(root, fs, initialPath)
                         }
                     } catch (e: ArchiveSafetyException) {
@@ -109,6 +137,19 @@ class MainActivity : ComponentActivity() {
                         errorMessage = e.message ?: "Unable to open ${root.displayName}"
                     } finally {
                         isLoadingProject = false
+                        copyProgressBytes = null
+                    }
+                }
+            }
+
+            // Cold-start auto-resume to last-read file, or restore saved session after process/config recreation
+            LaunchedEffect(Unit) {
+                if (activeSession == null && incomingUri == null && !userExitedToLibrary) {
+                    val targetRoot = savedRootId?.let { repository.getRoot(it) }
+                        ?: repository.getMostRecentRoot()?.takeIf { !it.lastReadPath.isNullOrBlank() && !it.isUnavailable }
+                    if (targetRoot != null) {
+                        val explicit = savedFilePath?.let { runCatching { VPath.parse(it) }.getOrNull() }
+                        openRoot(targetRoot, resumeLast = true, explicitPath = explicit)
                     }
                 }
             }
@@ -143,8 +184,13 @@ class MainActivity : ComponentActivity() {
             ) { uri ->
                 if (uri != null) {
                     scope.launch {
-                        val root = repository.addDocumentRoot(uri, takePersistable = true)
-                        openRoot(root, resumeLast = false)
+                        val match = repository.findMatchingArchiveRoot(uri, roots)
+                        if (match != null) {
+                            pendingSameProjectMatch = uri to match
+                        } else {
+                            val root = repository.addDocumentRoot(uri, takePersistable = true)
+                            openRoot(root, resumeLast = false)
+                        }
                     }
                 }
             }
@@ -212,6 +258,9 @@ class MainActivity : ComponentActivity() {
                                     volumeKeyController.isActive = false
                                     setKeepScreenOn(false)
                                     setOrientationLocked(false)
+                                    userExitedToLibrary = true
+                                    savedRootId = null
+                                    savedFilePath = null
                                     activeSession = null
                                 }
                             )
@@ -220,10 +269,18 @@ class MainActivity : ComponentActivity() {
                         else -> {
                             LibraryScreen(
                                 roots = roots,
+                                recentFiles = allRecents,
                                 onOpenFolder = { folderPicker.launch(null) },
                                 onOpenFileOrArchive = { filePicker.launch(arrayOf("*/*")) },
                                 onOpenRoot = { root, resumeLast ->
                                     openRoot(root, resumeLast = resumeLast)
+                                },
+                                onOpenRecent = { rec ->
+                                    val root = roots.firstOrNull { it.rootId == rec.rootId }
+                                    if (root != null) {
+                                        val path = runCatching { VPath.parse(rec.relativePath) }.getOrNull()
+                                        openRoot(root, resumeLast = true, explicitPath = path)
+                                    }
                                 },
                                 onRelinkRoot = { root ->
                                     rootToRelink = root
@@ -242,8 +299,42 @@ class MainActivity : ComponentActivity() {
                     }
 
                     if (isLoadingProject) {
-                        LoadingOverlay()
+                        LoadingOverlay(copyProgressBytes = copyProgressBytes)
                     }
+                }
+
+                pendingSameProjectMatch?.let { (uri, existingRoot) ->
+                    AlertDialog(
+                        onDismissRequest = { pendingSameProjectMatch = null },
+                        title = { Text("Same Project Detected") },
+                        text = {
+                            Text("This archive matches \"${existingRoot.displayName}\". Treat as the same project to keep your reading positions and bookmarks?")
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                pendingSameProjectMatch = null
+                                scope.launch {
+                                    val updated = repository.relinkRoot(existingRoot.rootId, uri)
+                                    if (updated != null) {
+                                        openRoot(updated, resumeLast = true)
+                                    }
+                                }
+                            }) {
+                                Text("Treat as Same Project")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = {
+                                pendingSameProjectMatch = null
+                                scope.launch {
+                                    val root = repository.addDocumentRoot(uri, takePersistable = true)
+                                    openRoot(root, resumeLast = false)
+                                }
+                            }) {
+                                Text("Open as New")
+                            }
+                        }
+                    )
                 }
 
                 pendingLargeArchive?.let { (root, resumeLast) ->
@@ -332,12 +423,25 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun LoadingOverlay() {
+private fun LoadingOverlay(copyProgressBytes: Long? = null) {
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center
     ) {
-        CircularProgressIndicator()
+        if (copyProgressBytes != null) {
+            Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 6.dp) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text("Caching archive… ${copyProgressBytes / (1024 * 1024)} MB")
+                    Spacer(Modifier.height(10.dp))
+                    LinearProgressIndicator()
+                }
+            }
+        } else {
+            CircularProgressIndicator()
+        }
     }
 }
 
@@ -349,8 +453,9 @@ private suspend fun resolveInitialPath(
     if (fs is SingleFileFs) {
         return fs.getFileEntry().path
     }
-    if (resumeLast && !root.lastReadPath.isNullOrBlank()) {
-        val candidate = runCatching { VPath.parse(root.lastReadPath) }.getOrNull()
+    val lastPath = root.lastReadPath
+    if (resumeLast && !lastPath.isNullOrBlank()) {
+        val candidate = runCatching { VPath.parse(lastPath) }.getOrNull()
         if (candidate != null) {
             val stat = runCatching { fs.stat(candidate) }.getOrNull()
             if (stat != null && !stat.isDirectory) {

@@ -25,6 +25,7 @@ dependencies {
     implementation(project(":core:vfs"))
     implementation(project(":core:design"))
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.documentfile)
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)

@@ -4,9 +4,11 @@ import android.content.Context
 import java.io.File
 import java.security.MessageDigest
 
-class ArchiveCacheManager(context: Context) {
-    private val archiveCacheDir = File(context.cacheDir, "archives").apply { mkdirs() }
-    private val tarEntryCacheDir = File(context.cacheDir, "targz_entries").apply { mkdirs() }
+class ArchiveCacheManager(baseCacheDir: File) {
+    constructor(context: Context) : this(context.cacheDir)
+
+    private val archiveCacheDir = File(baseCacheDir, "archives").apply { mkdirs() }
+    private val tarEntryCacheDir = File(baseCacheDir, "targz_entries").apply { mkdirs() }
 
     companion object {
         const val MAX_ARCHIVE_CACHE_BYTES = 500L * 1024 * 1024 // 500MB

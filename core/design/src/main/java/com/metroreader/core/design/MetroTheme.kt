@@ -10,6 +10,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -136,7 +137,13 @@ val SepiaPalette = ReaderPalette(
 
 val LocalReaderPalette = staticCompositionLocalOf { DarkPalette }
 
-val CodeFontFamily = FontFamily.Monospace
+val CodeFontFamily = FontFamily(
+    Font(R.font.jetbrains_mono_regular, FontWeight.Normal, FontStyle.Normal),
+    Font(R.font.jetbrains_mono_medium, FontWeight.Medium, FontStyle.Normal),
+    Font(R.font.jetbrains_mono_bold, FontWeight.Bold, FontStyle.Normal),
+    Font(R.font.jetbrains_mono_bold, FontWeight.SemiBold, FontStyle.Normal),
+    Font(R.font.jetbrains_mono_italic, FontWeight.Normal, FontStyle.Italic)
+)
 
 @Composable
 fun MetroReaderTheme(
