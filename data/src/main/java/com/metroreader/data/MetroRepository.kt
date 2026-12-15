@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.security.MessageDigest
 
 class MetroRepository(
@@ -60,17 +61,36 @@ class MetroRepository(
         entity
     }
 
+    suspend fun downloadAndAddRepo(
+        rawUrl: String,
+        onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit
+    ): ProjectRootEntity {
+        val result = RepoDownloader.download(context, rawUrl, onProgress)
+        val fileUri = Uri.fromFile(result.file)
+        val rootId = hashId("${result.sourceType.name}:${result.repoUrl}")
+        val existing = withContext(Dispatchers.IO) { rootDao.getById(rootId) }
+        val entity = ProjectRootEntity(
+            rootId = rootId,
+            displayName = result.displayName,
+            sourceType = result.sourceType.name,
+            uriString = fileUri.toString(),
+            sizeBytes = result.file.length(),
+            lastReadPath = existing?.lastReadPath,
+            lastOpenedEpochMs = System.currentTimeMillis(),
+            isUnavailable = false
+        )
+        withContext(Dispatchers.IO) {
+            rootDao.upsert(entity)
+        }
+        return entity
+    }
+
     suspend fun addDocumentRoot(docUri: Uri, takePersistable: Boolean = true): ProjectRootEntity = withContext(Dispatchers.IO) {
         if (takePersistable) {
             takePersistablePermission(docUri)
         }
         val (name, size) = queryDisplayNameAndSize(docUri)
-        val lower = name.lowercase()
-        val sourceType = when {
-            lower.endsWith(".zip") -> RootSourceType.ZIP
-            lower.endsWith(".tar.gz") || lower.endsWith(".tgz") -> RootSourceType.TAR_GZ
-            else -> RootSourceType.SINGLE_FILE
-        }
+        val sourceType = detectSourceType(docUri, name)
         val rootId = hashId("${sourceType.name}:$docUri")
         val existing = rootDao.getById(rootId)
         val entity = ProjectRootEntity(
@@ -132,9 +152,17 @@ class MetroRepository(
     }
 
     suspend fun removeRoot(root: ProjectRootEntity) = withContext(Dispatchers.IO) {
-        runCatching {
-            val uri = Uri.parse(root.uriString)
-            context.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val uri = Uri.parse(root.uriString)
+        if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+            val file = File(uri.path!!)
+            val reposDir = File(context.filesDir, "repos")
+            if (file.absolutePath.startsWith(reposDir.absolutePath)) {
+                runCatching { file.delete() }
+            }
+        } else {
+            runCatching {
+                context.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
         }
         rootDao.deleteById(root.rootId)
         posDao.deleteForRoot(root.rootId)
@@ -276,6 +304,53 @@ class MetroRepository(
     }
 
     suspend fun removeBookmark(id: Long) = bookmarkDao.deleteById(id)
+
+    suspend fun refreshRootAvailability(roots: List<ProjectRootEntity>) = withContext(Dispatchers.IO) {
+        for (root in roots) {
+            val uri = runCatching { Uri.parse(root.uriString) }.getOrNull()
+            val available = if (uri == null) {
+                false
+            } else if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                File(uri.path!!).exists()
+            } else {
+                val type = runCatching { RootSourceType.valueOf(root.sourceType) }.getOrDefault(RootSourceType.SINGLE_FILE)
+                if (type == RootSourceType.FOLDER) {
+                    runCatching { DocumentFile.fromTreeUri(context, uri)?.exists() == true }.getOrDefault(false)
+                } else {
+                    runCatching {
+                        context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+                    }.getOrDefault(false)
+                }
+            }
+            if (root.isUnavailable != !available) {
+                rootDao.setUnavailable(root.rootId, !available)
+            }
+        }
+    }
+
+    private fun detectSourceType(uri: Uri, name: String): RootSourceType {
+        val lower = name.lowercase()
+        when {
+            lower.endsWith(".zip") -> return RootSourceType.ZIP
+            lower.endsWith(".tar.gz") || lower.endsWith(".tgz") -> return RootSourceType.TAR_GZ
+        }
+        val mime = runCatching { context.contentResolver.getType(uri)?.lowercase() }.getOrNull()
+        when (mime) {
+            "application/zip", "application/x-zip-compressed" -> return RootSourceType.ZIP
+            "application/gzip", "application/x-gzip", "application/x-tar" -> return RootSourceType.TAR_GZ
+        }
+        val magic = ByteArray(4)
+        val read = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { it.read(magic) } ?: 0
+        }.getOrDefault(0)
+        if (read >= 4 && magic[0] == 0x50.toByte() && magic[1] == 0x4B.toByte() && magic[2] == 0x03.toByte() && magic[3] == 0x04.toByte()) {
+            return RootSourceType.ZIP
+        }
+        if (read >= 2 && magic[0] == 0x1F.toByte() && magic[1] == 0x8B.toByte()) {
+            return RootSourceType.TAR_GZ
+        }
+        return RootSourceType.SINGLE_FILE
+    }
 
     private fun takePersistablePermission(uri: Uri) {
         runCatching {

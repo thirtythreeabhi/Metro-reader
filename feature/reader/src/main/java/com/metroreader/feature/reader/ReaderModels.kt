@@ -43,6 +43,7 @@ data class LoadedFileState(
     val path: VPath,
     val fileName: String,
     val fileKind: FileKind,
+    val detectedType: String? = null,
     val sizeBytes: Long?,
     val sizeTier: SizeTier,
     val encodingName: String,

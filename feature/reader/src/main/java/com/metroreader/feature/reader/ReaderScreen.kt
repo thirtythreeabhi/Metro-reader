@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -87,6 +88,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -106,11 +108,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -314,6 +318,7 @@ fun ReaderScreen(
                         path = currentPath,
                         fileName = currentPath.name,
                         fileKind = doc.sniffResult.kind,
+                        detectedType = doc.sniffResult.detectedType,
                         sizeBytes = entry?.sizeBytes ?: seekable.size,
                         sizeTier = doc.sizeTier,
                         encodingName = doc.encoding.displayName,
@@ -783,91 +788,109 @@ fun ReaderScreen(
             ) {
                 Surface(
                     color = palette.surface,
-                    tonalElevation = 2.dp
+                    tonalElevation = 0.dp
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(onClick = {
-                            if (backStack.isNotEmpty()) {
-                                val prev = backStack.removeAt(backStack.lastIndex)
-                                currentPath = prev.path
-                                pendingRestorePos = prev.firstVisibleLine to prev.firstVisibleOffsetPx
-                            } else {
-                                onExitReader()
-                            }
-                        }) {
-                            Icon(
-                                Icons.AutoMirrored.Outlined.ArrowBack,
-                                contentDescription = "Back",
-                                tint = palette.text
-                            )
-                        }
-
-                        // Clickable breadcrumbs
+                    Column {
                         Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .horizontalScroll(rememberScrollState()),
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val segments = currentPath.segments
-                            Text(
-                                text = root.displayName,
-                                color = palette.textMuted,
-                                style = MaterialTheme.typography.labelMedium,
+                            IconButton(onClick = {
+                                if (backStack.isNotEmpty()) {
+                                    val prev = backStack.removeAt(backStack.lastIndex)
+                                    currentPath = prev.path
+                                    pendingRestorePos = prev.firstVisibleLine to prev.firstVisibleOffsetPx
+                                } else {
+                                    onExitReader()
+                                }
+                            }) {
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = palette.text
+                                )
+                            }
+
+                            // Clickable pill breadcrumbs
+                            Row(
                                 modifier = Modifier
-                                    .clickable {
+                                    .weight(1f)
+                                    .horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val segments = currentPath.segments
+                                Surface(
+                                    onClick = {
                                         treeInitialDir = VPath.ROOT
                                         showTreeSheet = true
-                                    }
-                                    .padding(horizontal = 4.dp, vertical = 6.dp)
-                            )
-                            segments.forEachIndexed { idx, seg ->
-                                Icon(
-                                    Icons.Outlined.ChevronRight,
-                                    contentDescription = null,
-                                    tint = palette.textMuted,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                val isLast = idx == segments.lastIndex
-                                Text(
-                                    text = seg,
-                                    color = if (isLast) palette.text else palette.textMuted,
-                                    fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    modifier = Modifier
-                                        .clickable(enabled = !isLast) {
-                                            treeInitialDir = VPath.parse(segments.take(idx + 1).joinToString("/"))
-                                            showTreeSheet = true
-                                        }
-                                        .padding(horizontal = 4.dp, vertical = 6.dp)
-                                )
+                                    },
+                                    color = palette.surfaceElevated,
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        text = root.displayName,
+                                        color = palette.textMuted,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                                segments.forEachIndexed { idx, seg ->
+                                    Icon(
+                                        Icons.Outlined.ChevronRight,
+                                        contentDescription = null,
+                                        tint = palette.textMuted,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    val isLast = idx == segments.lastIndex
+                                    Text(
+                                        text = seg,
+                                        color = if (isLast) palette.text else palette.textMuted,
+                                        fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(enabled = !isLast) {
+                                                treeInitialDir = VPath.parse(segments.take(idx + 1).joinToString("/"))
+                                                showTreeSheet = true
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 5.dp)
+                                    )
+                                }
                             }
-                        }
 
-                        if (readyFile?.language == Language.MARKDOWN && readyFile.fullMarkdownText != null) {
-                            TextButton(onClick = { renderMarkdown = !renderMarkdown }) {
-                                Icon(
-                                    if (renderMarkdown) Icons.Outlined.Code else Icons.Outlined.Description,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(if (renderMarkdown) "Source" else "Render", style = MaterialTheme.typography.labelMedium)
+                            if (readyFile?.language == Language.MARKDOWN && readyFile.fullMarkdownText != null) {
+                                Surface(
+                                    onClick = { renderMarkdown = !renderMarkdown },
+                                    color = palette.accentMuted,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.35f)),
+                                    modifier = Modifier.padding(end = 8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            if (renderMarkdown) Icons.Outlined.Code else Icons.Outlined.Description,
+                                            contentDescription = null,
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            text = if (renderMarkdown) "Source" else "Render",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.accent,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
                             }
-                        } else if (readyFile != null) {
-                            Text(
-                                text = readyFile.language.displayName,
-                                color = palette.textMuted,
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(end = 10.dp)
-                            )
                         }
+                        HorizontalDivider(color = palette.borderSubtle)
                     }
                 }
             }
@@ -1024,10 +1047,11 @@ fun ReaderScreen(
                     }
                     Surface(
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 8.dp, end = 20.dp),
-                        shape = RoundedCornerShape(20.dp),
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 12.dp, start = 16.dp, end = 24.dp),
+                        shape = RoundedCornerShape(24.dp),
                         color = palette.surfaceElevated,
+                        border = BorderStroke(1.dp, palette.border),
                         tonalElevation = 6.dp
                     ) {
                         Row(
@@ -1102,57 +1126,85 @@ fun ReaderScreen(
             // Bottom thumb-zone bar
             Surface(
                 color = palette.surface,
-                tonalElevation = 4.dp
+                tonalElevation = 0.dp
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = {
-                        treeInitialDir = currentPath.parent ?: VPath.ROOT
-                        showTreeSheet = true
-                    }) {
-                        Icon(Icons.Outlined.AccountTree, contentDescription = "File tree", tint = palette.text)
-                    }
-                    IconButton(onClick = { showOutlineSheet = true }) {
-                        Icon(Icons.AutoMirrored.Outlined.FormatListBulleted, contentDescription = "Outline", tint = palette.text)
-                    }
-                    IconButton(onClick = { showQuickSwitcher = true }) {
-                        Icon(Icons.Outlined.SwapHoriz, contentDescription = "Quick switcher", tint = palette.text)
-                    }
-                    IconButton(onClick = {
-                        val next = !isAutoScrolling
-                        isAutoScrolling = next
-                        if (next && settings.autoLockOnAutoScroll) {
-                            isTouchLocked = true
+                Column {
+                    HorizontalDivider(color = palette.borderSubtle)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = {
+                            treeInitialDir = currentPath.parent ?: VPath.ROOT
+                            showTreeSheet = true
+                        }) {
+                            Icon(Icons.Outlined.AccountTree, contentDescription = "File tree", tint = palette.text)
                         }
-                    }) {
-                        Icon(
-                            if (isAutoScrolling) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                            contentDescription = if (isAutoScrolling) "Pause auto-scroll" else "Start auto-scroll",
-                            tint = if (isAutoScrolling) palette.accent else palette.text
-                        )
-                    }
-                    IconButton(onClick = { isTouchLocked = true }) {
-                        Icon(Icons.Outlined.Lock, contentDescription = "Touch lock", tint = palette.text)
-                    }
-                    if (readyFile != null) {
-                        Text(
-                            text = readyFile.language.displayName,
-                            color = palette.accent,
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1,
-                            modifier = Modifier
-                                .clickable { showLanguagePicker = true }
-                                .padding(horizontal = 6.dp, vertical = 12.dp)
-                        )
-                    }
-                    IconButton(onClick = { showOptionsSheet = true }) {
-                        Icon(Icons.Outlined.MoreVert, contentDescription = "More options", tint = palette.text)
+                        IconButton(onClick = { showOutlineSheet = true }) {
+                            Icon(Icons.AutoMirrored.Outlined.FormatListBulleted, contentDescription = "Outline", tint = palette.text)
+                        }
+                        IconButton(onClick = { showQuickSwitcher = true }) {
+                            Icon(Icons.Outlined.SwapHoriz, contentDescription = "Quick switcher", tint = palette.text)
+                        }
+                        Surface(
+                            onClick = {
+                                val next = !isAutoScrolling
+                                isAutoScrolling = next
+                                if (next && settings.autoLockOnAutoScroll) {
+                                    isTouchLocked = true
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isAutoScrolling) palette.accentMuted else Color.Transparent,
+                            border = if (isAutoScrolling) BorderStroke(1.dp, palette.accent.copy(alpha = 0.45f)) else null
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    if (isAutoScrolling) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                                    contentDescription = if (isAutoScrolling) "Pause auto-scroll" else "Start auto-scroll",
+                                    tint = if (isAutoScrolling) palette.accent else palette.text,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                if (isAutoScrolling) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = "${settings.autoScrollSpeedLpm}",
+                                        color = palette.accent,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                        IconButton(onClick = { isTouchLocked = true }) {
+                            Icon(Icons.Outlined.Lock, contentDescription = "Touch lock", tint = palette.text)
+                        }
+                        if (readyFile != null) {
+                            Surface(
+                                onClick = { showLanguagePicker = true },
+                                shape = RoundedCornerShape(10.dp),
+                                color = palette.surfaceElevated,
+                                border = BorderStroke(1.dp, palette.borderSubtle)
+                            ) {
+                                Text(
+                                    text = readyFile.language.displayName,
+                                    color = palette.accent,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                        IconButton(onClick = { showOptionsSheet = true }) {
+                            Icon(Icons.Outlined.MoreVert, contentDescription = "More options", tint = palette.text)
+                        }
                     }
                 }
             }
@@ -1365,10 +1417,12 @@ private fun CodeViewerBody(
         16.dp
     }
     val horizontalScroll = rememberScrollState()
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(0.5f)
+    val effectiveCodeFontSp = settings.fontSizeSp / fontScale
     val codeTextStyle = TextStyle(
         fontFamily = CodeFontFamily,
-        fontSize = settings.fontSizeSp.sp,
-        lineHeight = (settings.fontSizeSp * settings.lineHeightMultiplier).sp,
+        fontSize = effectiveCodeFontSp.sp,
+        lineHeight = (effectiveCodeFontSp * settings.lineHeightMultiplier).sp,
         letterSpacing = settings.letterSpacingSp.sp,
         color = palette.text
     )
@@ -1427,9 +1481,22 @@ private fun CodeViewerBody(
                     searchState.caseSensitive,
                     searchState.wholeWord,
                     settings.showWhitespace,
+                    settings.softWrap,
+                    effectiveCodeFontSp,
                     palette
                 ) {
+                    val indentChars = expanded.leadingEnd.coerceAtMost(24)
                     buildAnnotatedString {
+                        if (settings.softWrap && indentChars > 0) {
+                            pushStyle(
+                                ParagraphStyle(
+                                    textIndent = TextIndent(
+                                        firstLine = 0.sp,
+                                        restLine = (indentChars * effectiveCodeFontSp * 0.6f).sp
+                                    )
+                                )
+                            )
+                        }
                         append(displayText)
                         spans?.forEach { span ->
                             val s = expanded.mapRawIndex(span.start).coerceIn(0, displayText.length)
@@ -1462,6 +1529,9 @@ private fun CodeViewerBody(
                         }
                         searchRegex?.findAll(displayText)?.forEach { m ->
                             addStyle(SpanStyle(background = palette.searchMatchHighlight), m.range.first, m.range.last + 1)
+                        }
+                        if (settings.softWrap && indentChars > 0) {
+                            pop()
                         }
                     }
                 }
@@ -1538,6 +1608,12 @@ private fun CodeViewerBody(
                             .weight(1f)
                             .then(if (!settings.softWrap) Modifier.horizontalScroll(horizontalScroll) else Modifier)
                             .drawBehind {
+                                drawLine(
+                                    color = palette.borderSubtle,
+                                    start = Offset(0f, 0f),
+                                    end = Offset(0f, size.height),
+                                    strokeWidth = 1.dp.toPx()
+                                )
                                 if (settings.showIndentGuides && indentCols > 0) {
                                     val stepPx = settings.tabWidth * charWidthPx
                                     for (lvl in 1..indentCols) {
@@ -1786,7 +1862,8 @@ private fun BinaryFileCard(
             Text("Binary file", style = MaterialTheme.typography.titleMedium, color = palette.text)
             Spacer(Modifier.height(4.dp))
             val sizeLabel = file.sizeBytes?.let { formatBytes(it) } ?: "Unknown size"
-            Text("${file.fileName} • $sizeLabel", style = MaterialTheme.typography.bodySmall, color = palette.textMuted)
+            val typeLabel = file.detectedType?.let { "$it • " } ?: ""
+            Text("${file.fileName} • $typeLabel$sizeLabel", style = MaterialTheme.typography.bodySmall, color = palette.textMuted)
         }
     }
 }

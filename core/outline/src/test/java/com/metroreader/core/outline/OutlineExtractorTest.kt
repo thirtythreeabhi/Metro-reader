@@ -51,6 +51,28 @@ class OutlineExtractorTest {
     }
 
     @Test
+    fun `ignores commented-out symbols and extracts SQL, YAML, and JSON`() {
+        val ktWithComments = listOf(
+            "// fun fakeCommented()",
+            "/* class InsideBlock {",
+            "fun alsoInsideBlock() {}",
+            "*/",
+            "fun realFunction() {}"
+        )
+        val ktSymbols = OutlineExtractor.extract(ktWithComments, Language.KOTLIN)
+        assertEquals(listOf("realFunction"), ktSymbols.map { it.name })
+
+        val sql = OutlineExtractor.extract(listOf("CREATE TABLE users (id INT);", "CREATE VIEW active_users AS SELECT 1;"), Language.SQL)
+        assertEquals(2, sql.size)
+
+        val yaml = OutlineExtractor.extract(listOf("name: metro", "  nested: true", "dependencies:"), Language.YAML)
+        assertEquals(listOf("name", "dependencies"), yaml.map { it.name })
+
+        val json = OutlineExtractor.extract(listOf("{", """  "version": "1.0",""", """  "private": true"""), Language.JSON)
+        assertEquals(listOf("version", "private"), json.map { it.name })
+    }
+
+    @Test
     fun `FoldExtractor handles braces, Python indentation, and Ruby blocks`() {
         val ktFolds = FoldExtractor.extractFoldRegions(
             listOf("fun a() {", "  val x = 1", "  val y = 2", "}"),

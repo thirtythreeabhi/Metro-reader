@@ -1,6 +1,10 @@
 package com.metroreader.core.outline
 
 import com.metroreader.core.highlight.Language
+import com.metroreader.core.highlight.LexerRegistry
+import com.metroreader.core.highlight.LexerState
+import com.metroreader.core.highlight.TokenSpan
+import com.metroreader.core.highlight.TokenType
 
 enum class SymbolKind {
     CLASS,
@@ -39,12 +43,43 @@ object OutlineExtractor {
     private val markdownHeadingRegex = Regex("""^(#{1,6})\s+(.+?)\s*#*$""")
     private val tomlSectionRegex = Regex("""^\s*\[([^\]]+)\]""")
     private val shellFuncRegex = Regex("""^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*\)\s*\{?""")
+    private val sqlCreateRegex = Regex("""^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP(?:ORARY)?\s+)?(?:UNIQUE\s+)?(TABLE|VIEW|FUNCTION|PROCEDURE|INDEX|TRIGGER)\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z_"`\[][A-Za-z0-9_."`\[\]]*)""", RegexOption.IGNORE_CASE)
+    private val yamlTopKeyRegex = Regex("""^([A-Za-z_][A-Za-z0-9_.-]*)\s*:""")
+    private val jsonTopKeyRegex = Regex("""^\s{0,4}"([^"]+)"\s*:""")
+    private val htmlLandmarkRegex = Regex("""<(h[1-6]|section|article|header|footer|nav|main|form)\b[^>]*?(?:id\s*=\s*["']([^"']+)["'])?""", RegexOption.IGNORE_CASE)
+    private val cssRuleRegex = Regex("""^\s*(@media\s+[^{]+|@keyframes\s+[A-Za-z0-9_-]+|[.#]?[A-Za-z_][A-Za-z0-9_.,:\s>*+\[\]=~"-]*)\s*\{""")
+
+    private fun isInsideCommentOrString(spans: List<TokenSpan>, index: Int): Boolean {
+        return spans.any { span ->
+            index in span.start until span.end &&
+                (span.type == TokenType.COMMENT || span.type == TokenType.STRING)
+        }
+    }
 
     fun extract(lines: List<String>, language: Language): List<OutlineSymbol> {
         val out = ArrayList<OutlineSymbol>()
+        val lexer = LexerRegistry.forLanguage(language)
+        var lexerState = LexerState.INITIAL
         for (i in lines.indices) {
             val line = lines[i]
+            val startState = lexerState
+            val lexed = lexer.lexLine(line, startState)
+            lexerState = lexed.endState
             if (line.isBlank()) continue
+            if (startState.mode != LexerState.MODE_NORMAL) continue
+
+            fun addIfCode(name: String, kind: SymbolKind, matchStart: Int, level: Int) {
+                if (language != Language.MARKDOWN &&
+                    language != Language.JSON &&
+                    language != Language.HTML &&
+                    language != Language.XML &&
+                    isInsideCommentOrString(lexed.spans, matchStart)
+                ) {
+                    return
+                }
+                out.add(OutlineSymbol(name, kind, i, level))
+            }
+
             when (language) {
                 Language.KOTLIN -> {
                     kotlinRegex.find(line)?.let { m ->
@@ -55,8 +90,7 @@ object OutlineExtractor {
                             kw == "fun" -> SymbolKind.FUNCTION
                             else -> SymbolKind.CLASS
                         }
-                        val level = indentLevel(line)
-                        out.add(OutlineSymbol(name, kind, i, level))
+                        addIfCode(name, kind, m.range.first, indentLevel(line))
                     }
                 }
                 Language.JAVA, Language.CSHARP, Language.CPP -> {
@@ -64,12 +98,12 @@ object OutlineExtractor {
                     if (cls != null) {
                         val kw = cls.groupValues[1]
                         val kind = if (kw == "interface") SymbolKind.INTERFACE else SymbolKind.CLASS
-                        out.add(OutlineSymbol(cls.groupValues[2], kind, i, indentLevel(line)))
+                        addIfCode(cls.groupValues[2], kind, cls.range.first, indentLevel(line))
                     } else {
                         javaMethodRegex.find(line)?.let { m ->
                             val name = m.groupValues[1]
                             if (name !in setOf("if", "for", "while", "switch", "catch")) {
-                                out.add(OutlineSymbol(name, SymbolKind.FUNCTION, i, indentLevel(line)))
+                                addIfCode(name, SymbolKind.FUNCTION, m.range.first, indentLevel(line))
                             }
                         }
                     }
@@ -78,18 +112,18 @@ object OutlineExtractor {
                     val cls = jsTsClassRegex.find(line)
                     if (cls != null) {
                         val kind = if (cls.groupValues[1] == "interface") SymbolKind.INTERFACE else SymbolKind.CLASS
-                        out.add(OutlineSymbol(cls.groupValues[2], kind, i, indentLevel(line)))
+                        addIfCode(cls.groupValues[2], kind, cls.range.first, indentLevel(line))
                     } else {
                         jsTsFuncRegex.find(line)?.let { m ->
-                            out.add(OutlineSymbol(m.groupValues[1], SymbolKind.FUNCTION, i, indentLevel(line)))
+                            addIfCode(m.groupValues[1], SymbolKind.FUNCTION, m.range.first, indentLevel(line))
                         }
                     }
                 }
                 Language.PYTHON -> {
                     pythonClassRegex.find(line)?.let { m ->
-                        out.add(OutlineSymbol(m.groupValues[2], SymbolKind.CLASS, i, m.groupValues[1].length / 4))
+                        addIfCode(m.groupValues[2], SymbolKind.CLASS, m.range.first, m.groupValues[1].length / 4)
                     } ?: pythonDefRegex.find(line)?.let { m ->
-                        out.add(OutlineSymbol(m.groupValues[2], SymbolKind.FUNCTION, i, m.groupValues[1].length / 4))
+                        addIfCode(m.groupValues[2], SymbolKind.FUNCTION, m.range.first, m.groupValues[1].length / 4)
                     }
                 }
                 Language.GO -> {
@@ -97,10 +131,10 @@ object OutlineExtractor {
                         val fnName = m.groupValues[1]
                         val typeName = m.groupValues[2]
                         if (fnName.isNotEmpty()) {
-                            out.add(OutlineSymbol(fnName, SymbolKind.FUNCTION, i, 0))
+                            addIfCode(fnName, SymbolKind.FUNCTION, m.range.first, 0)
                         } else if (typeName.isNotEmpty()) {
                             val kind = if (m.groupValues[3] == "interface") SymbolKind.INTERFACE else SymbolKind.CLASS
-                            out.add(OutlineSymbol(typeName, kind, i, 0))
+                            addIfCode(typeName, kind, m.range.first, 0)
                         }
                     }
                 }
@@ -112,7 +146,7 @@ object OutlineExtractor {
                             "trait" -> SymbolKind.INTERFACE
                             else -> SymbolKind.CLASS
                         }
-                        out.add(OutlineSymbol(m.groupValues[2], kind, i, indentLevel(line)))
+                        addIfCode(m.groupValues[2], kind, m.range.first, indentLevel(line))
                     }
                 }
                 Language.SWIFT -> {
@@ -123,14 +157,14 @@ object OutlineExtractor {
                             "protocol" -> SymbolKind.INTERFACE
                             else -> SymbolKind.CLASS
                         }
-                        out.add(OutlineSymbol(m.groupValues[2], kind, i, indentLevel(line)))
+                        addIfCode(m.groupValues[2], kind, m.range.first, indentLevel(line))
                     }
                 }
                 Language.RUBY -> {
                     rubyRegex.find(line)?.let { m ->
                         val kw = m.groupValues[2]
                         val kind = if (kw == "def") SymbolKind.FUNCTION else SymbolKind.CLASS
-                        out.add(OutlineSymbol(m.groupValues[3], kind, i, m.groupValues[1].length / 2))
+                        addIfCode(m.groupValues[3], kind, m.range.first, m.groupValues[1].length / 2)
                     }
                 }
                 Language.PHP -> {
@@ -141,7 +175,7 @@ object OutlineExtractor {
                             "interface" -> SymbolKind.INTERFACE
                             else -> SymbolKind.CLASS
                         }
-                        out.add(OutlineSymbol(m.groupValues[2], kind, i, indentLevel(line)))
+                        addIfCode(m.groupValues[2], kind, m.range.first, indentLevel(line))
                     }
                 }
                 Language.MARKDOWN -> {
@@ -151,12 +185,42 @@ object OutlineExtractor {
                 }
                 Language.TOML -> {
                     tomlSectionRegex.find(line)?.let { m ->
-                        out.add(OutlineSymbol(m.groupValues[1], SymbolKind.SECTION, i, 0))
+                        addIfCode(m.groupValues[1], SymbolKind.SECTION, m.range.first, 0)
                     }
                 }
                 Language.SHELL -> {
                     shellFuncRegex.find(line)?.let { m ->
-                        out.add(OutlineSymbol(m.groupValues[1], SymbolKind.FUNCTION, i, 0))
+                        addIfCode(m.groupValues[1], SymbolKind.FUNCTION, m.range.first, 0)
+                    }
+                }
+                Language.SQL -> {
+                    sqlCreateRegex.find(line)?.let { m ->
+                        val objType = m.groupValues[1].uppercase()
+                        val kind = if (objType == "FUNCTION" || objType == "PROCEDURE") SymbolKind.FUNCTION else SymbolKind.CLASS
+                        addIfCode("${m.groupValues[2]} ($objType)", kind, m.range.first, 0)
+                    }
+                }
+                Language.YAML -> {
+                    yamlTopKeyRegex.find(line)?.let { m ->
+                        addIfCode(m.groupValues[1], SymbolKind.SECTION, m.range.first, 0)
+                    }
+                }
+                Language.JSON -> {
+                    jsonTopKeyRegex.find(line)?.let { m ->
+                        out.add(OutlineSymbol(m.groupValues[1], SymbolKind.SECTION, i, 0))
+                    }
+                }
+                Language.HTML, Language.XML -> {
+                    htmlLandmarkRegex.find(line)?.let { m ->
+                        val tag = m.groupValues[1]
+                        val id = m.groupValues[2]
+                        val label = if (id.isNotEmpty()) "<$tag#$id>" else "<$tag>"
+                        out.add(OutlineSymbol(label, SymbolKind.SECTION, i, indentLevel(line)))
+                    }
+                }
+                Language.CSS -> {
+                    cssRuleRegex.find(line)?.let { m ->
+                        addIfCode(m.groupValues[1].trim(), SymbolKind.SECTION, m.range.first, indentLevel(line))
                     }
                 }
                 else -> {}

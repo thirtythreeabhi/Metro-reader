@@ -77,6 +77,9 @@ class ZipFs private constructor(
             confirmLargeArchive: Boolean = false,
             onCopyProgress: ((bytesCopied: Long, totalBytes: Long?) -> Unit)? = null
         ): ZipFs = withContext(Dispatchers.IO) {
+            if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                return@withContext openFile(File(uri.path!!), rootId, cacheManager, confirmLargeArchive)
+            }
             var pfd: ParcelFileDescriptor? = null
             var zipFile: ZipFile? = null
 

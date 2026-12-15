@@ -30,6 +30,11 @@ class TextPipelineTest {
         val binary = byteArrayOf(0x41, 0x42, 0x00, 0x43)
         assertEquals(FileKind.BINARY, TextSniffer.sniff(binary, binary.size, "data.bin").kind)
 
+        val pdfMagic = "%PDF-1.7\u0000".toByteArray()
+        val pdfSniff = TextSniffer.sniff(pdfMagic, pdfMagic.size, "manual.pdf")
+        assertEquals(FileKind.BINARY, pdfSniff.kind)
+        assertEquals("PDF Document", pdfSniff.detectedType)
+
         val image = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
         assertEquals(FileKind.IMAGE, TextSniffer.sniff(image, image.size, "logo.png").kind)
     }

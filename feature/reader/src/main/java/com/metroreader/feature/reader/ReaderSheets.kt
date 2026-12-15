@@ -1,7 +1,12 @@
 package com.metroreader.feature.reader
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,6 +18,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -35,6 +43,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -46,16 +56,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.metroreader.core.design.CodeFontFamily
+import com.metroreader.core.design.DarkPalette
+import com.metroreader.core.design.LightPalette
 import com.metroreader.core.design.LocalReaderPalette
+import com.metroreader.core.design.OledPalette
 import com.metroreader.core.design.ReaderThemeMode
+import com.metroreader.core.design.SepiaPalette
 import com.metroreader.core.highlight.Language
 import com.metroreader.core.outline.OutlineSymbol
 import com.metroreader.core.outline.SymbolKind
@@ -107,6 +124,9 @@ fun OutlineSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = "${sym.kind.name.lowercase()} ${sym.name}, line ${sym.line + 1}"
+                                }
                                 .clickable {
                                     onJumpToLine(sym.line)
                                     onDismiss()
@@ -186,6 +206,11 @@ fun FindInFileSheet(
                 onValueChange = { query = it },
                 singleLine = true,
                 placeholder = { Text("Search text…") },
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = palette.accent,
+                    unfocusedBorderColor = palette.border
+                ),
                 leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                 trailingIcon = {
                     if (query.isNotEmpty()) {
@@ -312,6 +337,9 @@ fun BookmarksSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = "Bookmark ${bm.label} at ${bm.relativePath} line ${bm.lineNumber + 1}"
+                                }
                                 .clickable {
                                     onSelectBookmark(bm)
                                     onDismiss()
@@ -465,16 +493,47 @@ fun ReaderOptionsSheet(
                 TextButton(onClick = { onFontSizeDelta(+1f) }) { Text("A+") }
             }
 
-            // Theme selector chips
+            // Theme selector swatches
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 ReaderThemeMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = settings.themeMode == mode,
+                    val swatchBg = when (mode) {
+                        ReaderThemeMode.SYSTEM -> palette.surfaceElevated
+                        ReaderThemeMode.DARK -> DarkPalette.background
+                        ReaderThemeMode.OLED -> OledPalette.background
+                        ReaderThemeMode.LIGHT -> LightPalette.background
+                        ReaderThemeMode.SEPIA -> SepiaPalette.background
+                    }
+                    val swatchAccent = when (mode) {
+                        ReaderThemeMode.SYSTEM -> palette.accent
+                        ReaderThemeMode.DARK -> DarkPalette.accent
+                        ReaderThemeMode.OLED -> OledPalette.accent
+                        ReaderThemeMode.LIGHT -> LightPalette.accent
+                        ReaderThemeMode.SEPIA -> SepiaPalette.accent
+                    }
+                    val selected = settings.themeMode == mode
+                    Surface(
                         onClick = { onSelectTheme(mode) },
-                        label = {
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) palette.accentMuted else palette.surfaceElevated,
+                        border = BorderStroke(if (selected) 1.5.dp else 1.dp, if (selected) palette.accent else palette.borderSubtle)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clip(CircleShape)
+                                    .background(swatchBg)
+                                    .border(1.5.dp, swatchAccent, CircleShape)
+                            )
                             Text(
                                 text = when (mode) {
                                     ReaderThemeMode.SYSTEM -> "Auto"
@@ -483,10 +542,12 @@ fun ReaderOptionsSheet(
                                     ReaderThemeMode.LIGHT -> "Light"
                                     ReaderThemeMode.SEPIA -> "Sepia"
                                 },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (selected) palette.accent else palette.text,
                                 maxLines = 1
                             )
                         }
-                    )
+                    }
                 }
             }
 

@@ -1,8 +1,14 @@
 package com.metroreader.app
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,10 +17,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.FilterChip
@@ -30,10 +39,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.metroreader.core.design.DarkPalette
+import com.metroreader.core.design.LightPalette
 import com.metroreader.core.design.LocalReaderPalette
+import com.metroreader.core.design.OledPalette
 import com.metroreader.core.design.ReaderThemeMode
+import com.metroreader.core.design.SepiaPalette
 import com.metroreader.data.KeepScreenOnMode
 import com.metroreader.data.ReaderSettings
 import com.metroreader.data.SettingsRepository
@@ -73,15 +88,15 @@ fun SettingsScreen(
                         tint = palette.text
                     )
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
                 Text(
                     text = "Settings",
                     style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                     color = palette.text
                 )
             }
-            HorizontalDivider(color = palette.surfaceElevated)
+            HorizontalDivider(color = palette.borderSubtle)
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -89,182 +104,180 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 item {
-                    SectionHeader("Appearance")
-                    Spacer(Modifier.height(8.dp))
-                    Text("Theme", style = MaterialTheme.typography.bodyMedium, color = palette.text)
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        ReaderThemeMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = settings.themeMode == mode,
-                                onClick = { scope.launch { settingsRepository.setThemeMode(mode) } },
-                                label = { Text(mode.displayName) }
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    SliderSetting(
-                        label = "Font Size",
-                        valueLabel = "${settings.fontSizeSp.roundToInt()} sp",
-                        value = settings.fontSizeSp,
-                        valueRange = 10f..22f,
-                        onValueChange = { scope.launch { settingsRepository.setFontSize(it) } }
-                    )
-                    SliderSetting(
-                        label = "Line Height",
-                        valueLabel = "%.2fx".format(settings.lineHeightMultiplier),
-                        value = settings.lineHeightMultiplier,
-                        valueRange = 1.15f..2.0f,
-                        onValueChange = { scope.launch { settingsRepository.setLineHeight(it) } }
-                    )
-                    SliderSetting(
-                        label = "Letter Spacing",
-                        valueLabel = "%.2f sp".format(settings.letterSpacingSp),
-                        value = settings.letterSpacingSp,
-                        valueRange = 0f..1.5f,
-                        onValueChange = { scope.launch { settingsRepository.setLetterSpacing(it) } }
-                    )
-                }
-
-                item { HorizontalDivider(color = palette.surfaceElevated) }
-
-                item {
-                    SectionHeader("Code View")
-                    SwitchSetting(
-                        title = "Soft Wrap",
-                        subtitle = "Wrap long lines with hanging indent",
-                        checked = settings.softWrap,
-                        onCheckedChange = { scope.launch { settingsRepository.setSoftWrap(it) } }
-                    )
-                    SwitchSetting(
-                        title = "Line Numbers",
-                        subtitle = "Show gutter with line numbers",
-                        checked = settings.showLineNumbers,
-                        onCheckedChange = { scope.launch { settingsRepository.setShowLineNumbers(it) } }
-                    )
-                    SwitchSetting(
-                        title = "Indent Guides",
-                        subtitle = "Draw subtle vertical indent lines",
-                        checked = settings.showIndentGuides,
-                        onCheckedChange = { scope.launch { settingsRepository.setShowIndentGuides(it) } }
-                    )
-                    SwitchSetting(
-                        title = "Show Whitespace",
-                        subtitle = "Render spaces, tabs, and trailing whitespace",
-                        checked = settings.showWhitespace,
-                        onCheckedChange = { scope.launch { settingsRepository.setShowWhitespace(it) } }
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text("Tab Width", style = MaterialTheme.typography.bodyMedium, color = palette.text)
-                    Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(2, 4, 8).forEach { width ->
-                            FilterChip(
-                                selected = settings.tabWidth == width,
-                                onClick = { scope.launch { settingsRepository.setTabWidth(width) } },
-                                label = { Text("$width spaces") }
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    SwitchSetting(
-                        title = "Show Ignored Files",
-                        subtitle = "Include .git, node_modules, build, and .gitignore entries in tree",
-                        checked = settings.showIgnoredFiles,
-                        onCheckedChange = { scope.launch { settingsRepository.setShowIgnoredFiles(it) } }
-                    )
-                }
-
-                item { HorizontalDivider(color = palette.surfaceElevated) }
-
-                item {
-                    SectionHeader("Hands-Free Reading")
-                    SwitchSetting(
-                        title = "Volume-Key Paging",
-                        subtitle = "Use Volume Up/Down to scroll while reading (double-press Down for auto-scroll)",
-                        checked = settings.volumePagingEnabled,
-                        onCheckedChange = { scope.launch { settingsRepository.setVolumePagingEnabled(it) } }
-                    )
-                    if (settings.volumePagingEnabled) {
-                        Spacer(Modifier.height(6.dp))
-                        Text("Paging Step", style = MaterialTheme.typography.bodyMedium, color = palette.text)
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            VolumePagingUnit.entries.forEach { unit ->
-                                FilterChip(
-                                    selected = settings.volumePagingUnit == unit,
-                                    onClick = { scope.launch { settingsRepository.setVolumePagingUnit(unit) } },
-                                    label = { Text(unit.displayName) }
+                    SettingsSectionCard(title = "Appearance") {
+                        Text("Theme", style = MaterialTheme.typography.bodyMedium, color = palette.text)
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            ReaderThemeMode.entries.forEach { mode ->
+                                ThemeSwatchChip(
+                                    mode = mode,
+                                    selected = settings.themeMode == mode,
+                                    onClick = { scope.launch { settingsRepository.setThemeMode(mode) } }
                                 )
                             }
                         }
-                        if (settings.volumePagingUnit == VolumePagingUnit.LINES) {
-                            SliderSetting(
-                                label = "Lines per Press",
-                                valueLabel = "${settings.volumePagingLines} lines",
-                                value = settings.volumePagingLines.toFloat(),
-                                valueRange = 1f..50f,
-                                onValueChange = { scope.launch { settingsRepository.setVolumePagingLines(it.roundToInt()) } }
-                            )
-                        }
-                        SwitchSetting(
-                            title = "Invert Volume Keys",
-                            subtitle = "Volume Up goes forward, Volume Down goes back",
-                            checked = settings.invertVolumeKeys,
-                            onCheckedChange = { scope.launch { settingsRepository.setInvertVolumeKeys(it) } }
+                        Spacer(Modifier.height(14.dp))
+                        SliderSetting(
+                            label = "Font Size",
+                            valueLabel = "${settings.fontSizeSp.roundToInt()} sp",
+                            value = settings.fontSizeSp,
+                            valueRange = 10f..22f,
+                            onValueChange = { scope.launch { settingsRepository.setFontSize(it) } }
                         )
-                        SwitchSetting(
-                            title = "Long-Press Volume for Symbols",
-                            subtitle = "Hold Volume Up/Down to jump between outline symbols",
-                            checked = settings.volumeLongPressOutlineJump,
-                            onCheckedChange = { scope.launch { settingsRepository.setVolumeLongPressOutlineJump(it) } }
+                        SliderSetting(
+                            label = "Line Height",
+                            valueLabel = "%.2fx".format(settings.lineHeightMultiplier),
+                            value = settings.lineHeightMultiplier,
+                            valueRange = 1.15f..2.0f,
+                            onValueChange = { scope.launch { settingsRepository.setLineHeight(it) } }
+                        )
+                        SliderSetting(
+                            label = "Letter Spacing",
+                            valueLabel = "%.2f sp".format(settings.letterSpacingSp),
+                            value = settings.letterSpacingSp,
+                            valueRange = 0f..1.5f,
+                            onValueChange = { scope.launch { settingsRepository.setLetterSpacing(it) } }
                         )
                     }
-                    SliderSetting(
-                        label = "Auto-Scroll Speed",
-                        valueLabel = "${settings.autoScrollSpeedLpm} LPM",
-                        value = settings.autoScrollSpeedLpm.toFloat(),
-                        valueRange = 20f..400f,
-                        onValueChange = { scope.launch { settingsRepository.setAutoScrollSpeedLpm(it.roundToInt()) } }
-                    )
-                    SwitchSetting(
-                        title = "Touch Lock on Auto-Scroll",
-                        subtitle = "Automatically lock screen touches when auto-scroll starts",
-                        checked = settings.autoLockOnAutoScroll,
-                        onCheckedChange = { scope.launch { settingsRepository.setAutoLockOnAutoScroll(it) } }
-                    )
-                    SwitchSetting(
-                        title = "Reading Ruler",
-                        subtitle = "Highlight active line during auto-scroll and paging",
-                        checked = settings.readingRulerEnabled,
-                        onCheckedChange = { scope.launch { settingsRepository.setReadingRulerEnabled(it) } }
-                    )
-                    SwitchSetting(
-                        title = "Orientation Lock",
-                        subtitle = "Keep current screen orientation in reader",
-                        checked = settings.orientationLocked,
-                        onCheckedChange = { scope.launch { settingsRepository.setOrientationLocked(it) } }
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text("Keep Screen On", style = MaterialTheme.typography.bodyMedium, color = palette.text)
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        KeepScreenOnMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = settings.keepScreenOnMode == mode,
-                                onClick = { scope.launch { settingsRepository.setKeepScreenOnMode(mode) } },
-                                label = { Text(mode.displayName) }
+                }
+
+                item {
+                    SettingsSectionCard(title = "Code View") {
+                        SwitchSetting(
+                            title = "Soft Wrap",
+                            subtitle = "Wrap long lines with hanging indent",
+                            checked = settings.softWrap,
+                            onCheckedChange = { scope.launch { settingsRepository.setSoftWrap(it) } }
+                        )
+                        SwitchSetting(
+                            title = "Line Numbers",
+                            subtitle = "Show gutter with line numbers",
+                            checked = settings.showLineNumbers,
+                            onCheckedChange = { scope.launch { settingsRepository.setShowLineNumbers(it) } }
+                        )
+                        SwitchSetting(
+                            title = "Indent Guides",
+                            subtitle = "Draw subtle vertical indent lines",
+                            checked = settings.showIndentGuides,
+                            onCheckedChange = { scope.launch { settingsRepository.setShowIndentGuides(it) } }
+                        )
+                        SwitchSetting(
+                            title = "Show Whitespace",
+                            subtitle = "Render spaces, tabs, and trailing whitespace",
+                            checked = settings.showWhitespace,
+                            onCheckedChange = { scope.launch { settingsRepository.setShowWhitespace(it) } }
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text("Tab Width", style = MaterialTheme.typography.bodyMedium, color = palette.text)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(2, 4, 8).forEach { width ->
+                                FilterChip(
+                                    selected = settings.tabWidth == width,
+                                    onClick = { scope.launch { settingsRepository.setTabWidth(width) } },
+                                    label = { Text("$width spaces") }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        SwitchSetting(
+                            title = "Show Ignored Files",
+                            subtitle = "Include .git, node_modules, build, and .gitignore entries in tree",
+                            checked = settings.showIgnoredFiles,
+                            onCheckedChange = { scope.launch { settingsRepository.setShowIgnoredFiles(it) } }
+                        )
+                    }
+                }
+
+                item {
+                    SettingsSectionCard(title = "Hands-Free Reading") {
+                        SwitchSetting(
+                            title = "Volume-Key Paging",
+                            subtitle = "Use Volume Up/Down to scroll while reading (double-press Down for auto-scroll)",
+                            checked = settings.volumePagingEnabled,
+                            onCheckedChange = { scope.launch { settingsRepository.setVolumePagingEnabled(it) } }
+                        )
+                        if (settings.volumePagingEnabled) {
+                            Spacer(Modifier.height(6.dp))
+                            Text("Paging Step", style = MaterialTheme.typography.bodyMedium, color = palette.text)
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                VolumePagingUnit.entries.forEach { unit ->
+                                    FilterChip(
+                                        selected = settings.volumePagingUnit == unit,
+                                        onClick = { scope.launch { settingsRepository.setVolumePagingUnit(unit) } },
+                                        label = { Text(unit.displayName) }
+                                    )
+                                }
+                            }
+                            if (settings.volumePagingUnit == VolumePagingUnit.LINES) {
+                                SliderSetting(
+                                    label = "Lines per Press",
+                                    valueLabel = "${settings.volumePagingLines} lines",
+                                    value = settings.volumePagingLines.toFloat(),
+                                    valueRange = 1f..50f,
+                                    onValueChange = { scope.launch { settingsRepository.setVolumePagingLines(it.roundToInt()) } }
+                                )
+                            }
+                            SwitchSetting(
+                                title = "Invert Volume Keys",
+                                subtitle = "Volume Up goes forward, Volume Down goes back",
+                                checked = settings.invertVolumeKeys,
+                                onCheckedChange = { scope.launch { settingsRepository.setInvertVolumeKeys(it) } }
                             )
+                            SwitchSetting(
+                                title = "Long-Press Volume for Symbols",
+                                subtitle = "Hold Volume Up/Down to jump between outline symbols",
+                                checked = settings.volumeLongPressOutlineJump,
+                                onCheckedChange = { scope.launch { settingsRepository.setVolumeLongPressOutlineJump(it) } }
+                            )
+                        }
+                        SliderSetting(
+                            label = "Auto-Scroll Speed",
+                            valueLabel = "${settings.autoScrollSpeedLpm} LPM",
+                            value = settings.autoScrollSpeedLpm.toFloat(),
+                            valueRange = 20f..400f,
+                            onValueChange = { scope.launch { settingsRepository.setAutoScrollSpeedLpm(it.roundToInt()) } }
+                        )
+                        SwitchSetting(
+                            title = "Touch Lock on Auto-Scroll",
+                            subtitle = "Automatically lock screen touches when auto-scroll starts",
+                            checked = settings.autoLockOnAutoScroll,
+                            onCheckedChange = { scope.launch { settingsRepository.setAutoLockOnAutoScroll(it) } }
+                        )
+                        SwitchSetting(
+                            title = "Reading Ruler",
+                            subtitle = "Highlight active line during auto-scroll and paging",
+                            checked = settings.readingRulerEnabled,
+                            onCheckedChange = { scope.launch { settingsRepository.setReadingRulerEnabled(it) } }
+                        )
+                        SwitchSetting(
+                            title = "Orientation Lock",
+                            subtitle = "Keep current screen orientation in reader",
+                            checked = settings.orientationLocked,
+                            onCheckedChange = { scope.launch { settingsRepository.setOrientationLocked(it) } }
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text("Keep Screen On", style = MaterialTheme.typography.bodyMedium, color = palette.text)
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            KeepScreenOnMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = settings.keepScreenOnMode == mode,
+                                    onClick = { scope.launch { settingsRepository.setKeepScreenOnMode(mode) } },
+                                    label = { Text(mode.displayName) }
+                                )
+                            }
                         }
                     }
                 }
@@ -274,14 +287,85 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SectionHeader(title: String) {
+private fun SettingsSectionCard(
+    title: String,
+    content: @Composable ColumnScope.() -> Unit
+) {
     val palette = LocalReaderPalette.current
-    Text(
-        text = title,
-        style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.SemiBold,
-        color = palette.accent
-    )
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = title.uppercase(),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.accent,
+            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
+        )
+        Surface(
+            color = palette.surface,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, palette.borderSubtle),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                content = content
+            )
+        }
+    }
+}
+
+@Composable
+private fun ThemeSwatchChip(
+    mode: ReaderThemeMode,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    val swatchBg = when (mode) {
+        ReaderThemeMode.SYSTEM -> palette.surfaceElevated
+        ReaderThemeMode.DARK -> DarkPalette.background
+        ReaderThemeMode.OLED -> OledPalette.background
+        ReaderThemeMode.LIGHT -> LightPalette.background
+        ReaderThemeMode.SEPIA -> SepiaPalette.background
+    }
+    val swatchAccent = when (mode) {
+        ReaderThemeMode.SYSTEM -> palette.accent
+        ReaderThemeMode.DARK -> DarkPalette.accent
+        ReaderThemeMode.OLED -> OledPalette.accent
+        ReaderThemeMode.LIGHT -> LightPalette.accent
+        ReaderThemeMode.SEPIA -> SepiaPalette.accent
+    }
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) palette.accentMuted else palette.surfaceElevated,
+        border = BorderStroke(if (selected) 1.5.dp else 1.dp, if (selected) palette.accent else palette.borderSubtle)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(swatchBg)
+                    .border(1.5.dp, swatchAccent, CircleShape)
+            )
+            Text(
+                text = when (mode) {
+                    ReaderThemeMode.SYSTEM -> "Auto"
+                    ReaderThemeMode.DARK -> "Dark"
+                    ReaderThemeMode.OLED -> "OLED"
+                    ReaderThemeMode.LIGHT -> "Light"
+                    ReaderThemeMode.SEPIA -> "Sepia"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = if (selected) palette.accent else palette.text
+            )
+        }
+    }
 }
 
 @Composable
@@ -295,6 +379,7 @@ private fun SwitchSetting(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
@@ -322,7 +407,7 @@ private fun SliderSetting(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(label, style = MaterialTheme.typography.bodyMedium, color = palette.text)
-            Text(valueLabel, style = MaterialTheme.typography.bodySmall, color = palette.accent)
+            Text(valueLabel, style = MaterialTheme.typography.bodySmall, color = palette.accent, fontWeight = FontWeight.SemiBold)
         }
         Slider(
             value = value.coerceIn(valueRange.start, valueRange.endInclusive),

@@ -20,7 +20,8 @@ enum class FileKind {
 
 data class SniffResult(
     val kind: FileKind,
-    val encoding: DetectedEncoding
+    val encoding: DetectedEncoding,
+    val detectedType: String? = null
 )
 
 object TextSniffer {
@@ -43,7 +44,7 @@ object TextSniffer {
         // Check BOMs
         if (len >= 3 && sample[0] == 0xEF.toByte() && sample[1] == 0xBB.toByte() && sample[2] == 0xBF.toByte()) {
             return if (hasSuspiciousControlDensity(sample, 3, len, isUtf16 = false)) {
-                SniffResult(FileKind.BINARY, DetectedEncoding.UTF_8_BOM)
+                SniffResult(FileKind.BINARY, DetectedEncoding.UTF_8_BOM, detectBinaryType(sample, len, fileName))
             } else {
                 SniffResult(FileKind.TEXT, DetectedEncoding.UTF_8_BOM)
             }
@@ -58,7 +59,7 @@ object TextSniffer {
         // NUL byte check for non-UTF16
         for (i in 0 until len) {
             if (sample[i] == 0.toByte()) {
-                return SniffResult(FileKind.BINARY, DetectedEncoding.LATIN_1)
+                return SniffResult(FileKind.BINARY, DetectedEncoding.LATIN_1, detectBinaryType(sample, len, fileName))
             }
         }
 
@@ -67,10 +68,39 @@ object TextSniffer {
         val encoding = if (utf8Valid) DetectedEncoding.UTF_8 else DetectedEncoding.LATIN_1
 
         if (hasSuspiciousControlDensity(sample, 0, len, isUtf16 = false)) {
-            return SniffResult(FileKind.BINARY, encoding)
+            return SniffResult(FileKind.BINARY, encoding, detectBinaryType(sample, len, fileName))
         }
 
         return SniffResult(FileKind.TEXT, encoding)
+    }
+
+    fun detectBinaryType(sample: ByteArray, len: Int, fileName: String): String {
+        if (len >= 4 && sample[0] == 0x50.toByte() && sample[1] == 0x4B.toByte() && sample[2] == 0x03.toByte() && sample[3] == 0x04.toByte()) {
+            return "ZIP / JAR / APK Archive"
+        }
+        if (len >= 2 && sample[0] == 0x1F.toByte() && sample[1] == 0x8B.toByte()) {
+            return "GZIP Archive"
+        }
+        if (len >= 4 && sample[0] == 0x25.toByte() && sample[1] == 0x50.toByte() && sample[2] == 0x44.toByte() && sample[3] == 0x46.toByte()) {
+            return "PDF Document"
+        }
+        if (len >= 4 && sample[0] == 0x7F.toByte() && sample[1] == 0x45.toByte() && sample[2] == 0x4C.toByte() && sample[3] == 0x46.toByte()) {
+            return "ELF Executable / Library"
+        }
+        if (len >= 4 && sample[0] == 0xCA.toByte() && sample[1] == 0xFE.toByte() && sample[2] == 0xBA.toByte() && sample[3] == 0xBE.toByte()) {
+            return "Java Class / Mach-O"
+        }
+        if (len >= 4 && sample[0] == 0x00.toByte() && sample[1] == 0x61.toByte() && sample[2] == 0x73.toByte() && sample[3] == 0x6D.toByte()) {
+            return "WebAssembly Binary"
+        }
+        if (len >= 16 && String(sample, 0, 15, Charsets.US_ASCII) == "SQLite format 3") {
+            return "SQLite Database"
+        }
+        if (len >= 4 && sample[0] == 0x00.toByte() && sample[1] == 0x01.toByte() && sample[2] == 0x00.toByte() && sample[3] == 0x00.toByte()) {
+            return "TrueType Font"
+        }
+        val ext = fileName.substringAfterLast('.', "").uppercase()
+        return if (ext.isNotEmpty()) "$ext Binary" else "Binary Data"
     }
 
     private fun isLikelyUtf8(sample: ByteArray, len: Int): Boolean {

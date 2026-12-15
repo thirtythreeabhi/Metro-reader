@@ -244,7 +244,9 @@ private fun MarkdownBlockItem(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 block.items.forEach { item ->
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = (item.indentLevel * 16).dp),
                         verticalAlignment = Alignment.Top
                     ) {
                         when {
@@ -524,6 +526,19 @@ private fun InlineText(
                                 )
                             ) {
                                 append(item.text)
+                            }
+                            pop()
+                        }
+                        is MdInline.ImageBadge -> {
+                            pushStringAnnotation(tag = "URL", annotation = item.url)
+                            withStyle(
+                                SpanStyle(
+                                    color = palette.accent,
+                                    background = palette.surfaceElevated,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            ) {
+                                append(" [${item.alt}] ")
                             }
                             pop()
                         }

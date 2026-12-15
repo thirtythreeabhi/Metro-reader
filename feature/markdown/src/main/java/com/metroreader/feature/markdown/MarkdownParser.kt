@@ -6,12 +6,14 @@ sealed interface MdInline {
     data class Italic(val children: List<MdInline>) : MdInline
     data class Code(val text: String) : MdInline
     data class Link(val text: String, val url: String) : MdInline
+    data class ImageBadge(val alt: String, val url: String) : MdInline
 }
 
 data class MdListItem(
     val inlines: List<MdInline>,
     val orderedIndex: Int? = null,
-    val checked: Boolean? = null
+    val checked: Boolean? = null,
+    val indentLevel: Int = 0
 )
 
 sealed interface MdBlock {
@@ -120,19 +122,26 @@ object MarkdownParser {
                     val cur = lines[i]
                     val ulMatch = ulRegex.matchEntire(cur)
                     val olMatch = olRegex.matchEntire(cur)
+                    var indentSpaces = 0
+                    for (ch in cur) {
+                        if (ch == ' ') indentSpaces++
+                        else if (ch == '\t') indentSpaces += 4
+                        else break
+                    }
+                    val indentLevel = (indentSpaces / 2).coerceIn(0, 4)
                     if (ulMatch != null) {
                         val content = ulMatch.groupValues[1]
                         val task = taskRegex.matchEntire(content)
                         if (task != null) {
                             val checked = task.groupValues[1].equals("x", ignoreCase = true)
-                            items.add(MdListItem(parseInlines(task.groupValues[2]), checked = checked))
+                            items.add(MdListItem(parseInlines(task.groupValues[2]), checked = checked, indentLevel = indentLevel))
                         } else {
-                            items.add(MdListItem(parseInlines(content)))
+                            items.add(MdListItem(parseInlines(content), indentLevel = indentLevel))
                         }
                         i++
                     } else if (olMatch != null) {
                         val idx = olMatch.groupValues[1].toIntOrNull() ?: 1
-                        items.add(MdListItem(parseInlines(olMatch.groupValues[2]), orderedIndex = idx))
+                        items.add(MdListItem(parseInlines(olMatch.groupValues[2]), orderedIndex = idx, indentLevel = indentLevel))
                         i++
                     } else {
                         break
@@ -232,7 +241,44 @@ object MarkdownParser {
                         sb.append(text[i++])
                     }
                 }
+                text[i] == '!' && i + 1 < text.length && text[i + 1] == '[' -> {
+                    val closeBracket = text.indexOf(']', i + 2)
+                    if (closeBracket > i + 1 && closeBracket + 1 < text.length && text[closeBracket + 1] == '(') {
+                        val closeParen = text.indexOf(')', closeBracket + 2)
+                        if (closeParen > closeBracket + 1) {
+                            flushPlain()
+                            val alt = text.substring(i + 2, closeBracket).ifBlank { "image" }
+                            val url = text.substring(closeBracket + 2, closeParen).trim()
+                            out.add(MdInline.ImageBadge(alt, url))
+                            i = closeParen + 1
+                            continue
+                        }
+                    }
+                    sb.append(text[i++])
+                }
                 text[i] == '[' -> {
+                    // Handle linked image badge: [![alt](img)](href)
+                    if (text.startsWith("[![", i)) {
+                        val imgCloseBracket = text.indexOf(']', i + 3)
+                        if (imgCloseBracket > i + 2 && imgCloseBracket + 1 < text.length && text[imgCloseBracket + 1] == '(') {
+                            val imgCloseParen = text.indexOf(')', imgCloseBracket + 2)
+                            if (imgCloseParen > imgCloseBracket + 1 &&
+                                imgCloseParen + 2 < text.length &&
+                                text[imgCloseParen + 1] == ']' &&
+                                text[imgCloseParen + 2] == '('
+                            ) {
+                                val linkCloseParen = text.indexOf(')', imgCloseParen + 3)
+                                if (linkCloseParen > imgCloseParen + 2) {
+                                    flushPlain()
+                                    val alt = text.substring(i + 3, imgCloseBracket).ifBlank { "badge" }
+                                    val href = text.substring(imgCloseParen + 3, linkCloseParen).trim()
+                                    out.add(MdInline.Link(alt, href))
+                                    i = linkCloseParen + 1
+                                    continue
+                                }
+                            }
+                        }
+                    }
                     val closeBracket = text.indexOf(']', i + 1)
                     if (closeBracket > i && closeBracket + 1 < text.length && text[closeBracket + 1] == '(') {
                         val closeParen = text.indexOf(')', closeBracket + 2)

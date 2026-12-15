@@ -13,12 +13,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
@@ -38,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.metroreader.core.design.LocalReaderPalette
 import com.metroreader.core.design.MetroReaderTheme
 import com.metroreader.core.vfs.ArchiveSafetyException
 import com.metroreader.core.vfs.SingleFileFs
@@ -50,7 +55,9 @@ import com.metroreader.feature.handsfree.VolumeCommand
 import com.metroreader.feature.handsfree.VolumeKeyController
 import com.metroreader.feature.library.LibraryScreen
 import com.metroreader.feature.reader.ReaderScreen
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -92,6 +99,8 @@ class MainActivity : ComponentActivity() {
             var showSettings by remember { mutableStateOf(false) }
             var isLoadingProject by remember { mutableStateOf(false) }
             var copyProgressBytes by remember { mutableStateOf<Long?>(null) }
+            var downloadProgress by remember { mutableStateOf<Pair<Long, Long?>?>(null) }
+            var downloadJob by remember { mutableStateOf<Job?>(null) }
             var pendingLargeArchive by remember { mutableStateOf<Pair<ProjectRootEntity, Boolean>?>(null) }
             var pendingSameProjectMatch by remember { mutableStateOf<Pair<Uri, ProjectRootEntity>?>(null) }
             var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -139,6 +148,34 @@ class MainActivity : ComponentActivity() {
                         isLoadingProject = false
                         copyProgressBytes = null
                     }
+                }
+            }
+
+            fun downloadAndOpenRepo(rawUrl: String) {
+                downloadJob?.cancel()
+                downloadProgress = 0L to null
+                downloadJob = scope.launch {
+                    try {
+                        val root = repository.downloadAndAddRepo(rawUrl) { downloaded, total ->
+                            downloadProgress = downloaded to total
+                        }
+                        downloadProgress = null
+                        openRoot(root, resumeLast = false)
+                    } catch (_: CancellationException) {
+                        downloadProgress = null
+                    } catch (e: Exception) {
+                        downloadProgress = null
+                        errorMessage = e.message ?: "Failed to download repository"
+                    } finally {
+                        downloadJob = null
+                    }
+                }
+            }
+
+            // Proactively check stale-root availability when Library loads
+            LaunchedEffect(roots.size) {
+                if (roots.isNotEmpty()) {
+                    repository.refreshRootAvailability(roots)
                 }
             }
 
@@ -272,6 +309,7 @@ class MainActivity : ComponentActivity() {
                                 recentFiles = allRecents,
                                 onOpenFolder = { folderPicker.launch(null) },
                                 onOpenFileOrArchive = { filePicker.launch(arrayOf("*/*")) },
+                                onDownloadRepoUrl = { url -> downloadAndOpenRepo(url) },
                                 onOpenRoot = { root, resumeLast ->
                                     openRoot(root, resumeLast = resumeLast)
                                 },
@@ -298,8 +336,15 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    if (isLoadingProject) {
-                        LoadingOverlay(copyProgressBytes = copyProgressBytes)
+                    if (isLoadingProject || downloadProgress != null) {
+                        LoadingOverlay(
+                            copyProgressBytes = copyProgressBytes,
+                            downloadProgress = downloadProgress,
+                            onCancelDownload = {
+                                downloadJob?.cancel()
+                                downloadProgress = null
+                            }
+                        )
                     }
                 }
 
@@ -423,24 +468,72 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun LoadingOverlay(copyProgressBytes: Long? = null) {
+private fun LoadingOverlay(
+    copyProgressBytes: Long? = null,
+    downloadProgress: Pair<Long, Long?>? = null,
+    onCancelDownload: (() -> Unit)? = null
+) {
+    val palette = LocalReaderPalette.current
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center
     ) {
-        if (copyProgressBytes != null) {
-            Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 6.dp) {
-                Column(
-                    modifier = Modifier.padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+        when {
+            downloadProgress != null -> {
+                val (downloaded, total) = downloadProgress
+                val mbDown = "%.1f MB".format(downloaded / (1024.0 * 1024.0))
+                val label = if (total != null && total > 0L) {
+                    val mbTotal = "%.1f MB".format(total / (1024.0 * 1024.0))
+                    "Downloading repository… $mbDown / $mbTotal"
+                } else {
+                    "Downloading repository… $mbDown"
+                }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.border),
+                    tonalElevation = 6.dp,
+                    modifier = Modifier.widthIn(min = 260.dp, max = 320.dp)
                 ) {
-                    Text("Caching archive… ${copyProgressBytes / (1024 * 1024)} MB")
-                    Spacer(Modifier.height(10.dp))
-                    LinearProgressIndicator()
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(label, style = MaterialTheme.typography.bodyMedium, color = palette.text)
+                        Spacer(Modifier.height(12.dp))
+                        if (total != null && total > 0L) {
+                            LinearProgressIndicator(
+                                progress = { (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        if (onCancelDownload != null) {
+                            Spacer(Modifier.height(8.dp))
+                            TextButton(onClick = onCancelDownload) { Text("Cancel") }
+                        }
+                    }
                 }
             }
-        } else {
-            CircularProgressIndicator()
+            copyProgressBytes != null -> {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.border),
+                    tonalElevation = 6.dp
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("Caching archive… ${copyProgressBytes / (1024 * 1024)} MB", color = palette.text)
+                        Spacer(Modifier.height(10.dp))
+                        LinearProgressIndicator()
+                    }
+                }
+            }
+            else -> CircularProgressIndicator()
         }
     }
 }

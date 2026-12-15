@@ -2,9 +2,14 @@ package com.metroreader.core.vfs
 
 import android.content.Context
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.FileInputStream
+import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 
 class SingleFileFs(
     private val context: Context,
@@ -52,6 +57,13 @@ class SingleFileFs(
         if (path != entry.path && !path.isRoot) {
             throw IllegalArgumentException("File not found: $path")
         }
+        val pfd = runCatching { context.contentResolver.openFileDescriptor(fileUri, "r") }.getOrNull()
+        if (pfd != null) {
+            if (pfd.statSize >= 0) {
+                return@withContext PfdSingleSeekableSource(pfd, fileUri, context)
+            }
+            runCatching { pfd.close() }
+        }
         val stream = context.contentResolver.openInputStream(fileUri)
             ?: throw IllegalStateException("Cannot open $fileUri")
         stream.use { input ->
@@ -63,6 +75,42 @@ class SingleFileFs(
                 tmp.outputStream().use { out -> input.copyTo(out) }
                 FileSeekableSource(tmp, deleteOnClose = true)
             }
+        }
+    }
+
+    private class PfdSingleSeekableSource(
+        private val pfd: ParcelFileDescriptor,
+        private val uri: Uri,
+        private val context: Context
+    ) : SeekableSource {
+        private val fis = FileInputStream(pfd.fileDescriptor)
+        private val channel: FileChannel = fis.channel
+        override val size: Long? = pfd.statSize.takeIf { it >= 0 }
+
+        override suspend fun read(position: Long, buffer: ByteArray, offset: Int, length: Int): Int =
+            withContext(Dispatchers.IO) {
+                val s = size
+                if (position < 0 || (s != null && position >= s)) return@withContext -1
+                val bb = ByteBuffer.wrap(buffer, offset, length)
+                var total = 0
+                var curPos = position
+                while (total < length) {
+                    val n = channel.read(bb, curPos)
+                    if (n <= 0) break
+                    total += n
+                    curPos += n
+                }
+                if (total == 0) -1 else total
+            }
+
+        override suspend fun openStream(): InputStream = withContext(Dispatchers.IO) {
+            context.contentResolver.openInputStream(uri) ?: FileInputStream(pfd.fileDescriptor)
+        }
+
+        override fun close() {
+            runCatching { channel.close() }
+            runCatching { fis.close() }
+            runCatching { pfd.close() }
         }
     }
 }

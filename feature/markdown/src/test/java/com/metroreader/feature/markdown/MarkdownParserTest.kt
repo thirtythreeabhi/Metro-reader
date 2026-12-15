@@ -44,4 +44,23 @@ class MarkdownParserTest {
         val para = blocks[4] as MdBlock.Paragraph
         assertTrue(para.inlines.any { it is MdInline.Link && it.url == "docs/README.md" })
     }
+
+    @Test
+    fun `parses nested list indent levels and linked image badges`() {
+        val md = """
+            - Top item
+              - Nested item
+                - Deep item
+
+            [![Build Status](https://img.shields.io/badge/build-passing-green)](https://ci.example.com)
+        """.trimIndent()
+        val blocks = MarkdownParser.parse(md)
+        val list = blocks[0] as MdBlock.BulletList
+        assertEquals(0, list.items[0].indentLevel)
+        assertEquals(1, list.items[1].indentLevel)
+        assertEquals(2, list.items[2].indentLevel)
+
+        val para = blocks[1] as MdBlock.Paragraph
+        assertTrue(para.inlines.any { it is MdInline.Link && it.text == "Build Status" && it.url == "https://ci.example.com" })
+    }
 }

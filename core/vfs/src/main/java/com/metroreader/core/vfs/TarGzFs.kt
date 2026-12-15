@@ -74,6 +74,9 @@ class TarGzFs private constructor(
             cacheManager: ArchiveCacheManager,
             confirmLargeArchive: Boolean = false
         ): TarGzFs = withContext(Dispatchers.IO) {
+            if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                return@withContext openFile(File(uri.path!!), rootId, cacheManager, confirmLargeArchive)
+            }
             // If provider isn't reliably re-openable, cache archive first if needed;
             // ContentResolver.openInputStream(uri) can be called multiple times for SAF URIs.
             val opener = {

@@ -36,6 +36,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -51,6 +52,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -219,9 +222,15 @@ fun FileTreeSheet(
                 items(rows, key = { it.entry.path.value }) { row ->
                     val entry = row.entry
                     val isCurrent = entry.path == currentFilePath
+                    val a11yDesc = if (entry.isDirectory) {
+                        "Folder ${entry.name}, ${if (row.isExpanded) "expanded" else "collapsed"}"
+                    } else {
+                        "File ${entry.name}"
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .semantics(mergeDescendants = true) { contentDescription = a11yDesc }
                             .clickable {
                                 if (entry.isDirectory) {
                                     val next = !row.isExpanded
@@ -395,6 +404,11 @@ fun FuzzyFinderSheet(
                 onValueChange = { query = it },
                 placeholder = { Text("Fuzzy find file path...") },
                 singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = palette.accent,
+                    unfocusedBorderColor = palette.border
+                ),
                 leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                 modifier = Modifier
                     .fillMaxWidth()
