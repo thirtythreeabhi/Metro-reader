@@ -31,7 +31,8 @@ data class ProjectRootEntity(
     val lastReadPath: String?,
     val lastOpenedEpochMs: Long,
     val isUnavailable: Boolean = false,
-    val downloadUrl: String? = null
+    val downloadUrl: String? = null,
+    val remoteFingerprint: String? = null
 )
 
 @Entity(tableName = "reading_positions", primaryKeys = ["rootId", "relativePath"])
@@ -91,6 +92,9 @@ interface ProjectRootDao {
 
     @Query("UPDATE project_roots SET isUnavailable = :unavailable WHERE rootId = :rootId")
     suspend fun setUnavailable(rootId: String, unavailable: Boolean)
+
+    @Query("UPDATE project_roots SET remoteFingerprint = :fingerprint WHERE rootId = :rootId")
+    suspend fun updateRemoteFingerprint(rootId: String, fingerprint: String)
 
     @Query("DELETE FROM project_roots WHERE rootId = :rootId")
     suspend fun deleteById(rootId: String)
@@ -178,7 +182,7 @@ interface ArchiveIndexDao {
         BookmarkEntity::class,
         ArchiveIndexEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class MetroDatabase : RoomDatabase() {
@@ -189,6 +193,11 @@ abstract class MetroDatabase : RoomDatabase() {
     abstract fun archiveIndexDao(): ArchiveIndexDao
 
     companion object {
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE project_roots ADD COLUMN remoteFingerprint TEXT")
+            }
+        }
         val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE project_roots ADD COLUMN downloadUrl TEXT")
@@ -203,7 +212,7 @@ abstract class MetroDatabase : RoomDatabase() {
 
         fun create(context: Context): MetroDatabase =
             Room.databaseBuilder(context.applicationContext, MetroDatabase::class.java, "metro_reader.db")
-                .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .fallbackToDestructiveMigration()
                 .build()
     }

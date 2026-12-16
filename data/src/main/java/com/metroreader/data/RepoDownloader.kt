@@ -25,7 +25,8 @@ data class DownloadedRepoResult(
     val file: File,
     val displayName: String,
     val sourceType: RootSourceType,
-    val repoUrl: String
+    val repoUrl: String,
+    val remoteFingerprint: String? = null
 )
 
 object RepoDownloader {
@@ -155,15 +156,17 @@ object RepoDownloader {
         for (urlStr in candidates) {
             coroutineContext.ensureActive()
             try {
-                downloadUrlWithRedirects(urlStr, partFile, onProgress)
+                val headerFp = downloadUrlWithRedirects(urlStr, partFile, onProgress)
                 if (!partFile.renameTo(targetFile)) {
                     throw IOException("Could not replace downloaded archive")
                 }
+                val fp = fetchRemoteFingerprint(rawInput) ?: headerFp
                 return@withContext DownloadedRepoResult(
                     file = targetFile,
                     displayName = parsed.displayName,
                     sourceType = parsed.sourceType,
-                    repoUrl = parsed.canonicalUrl
+                    repoUrl = parsed.canonicalUrl,
+                    remoteFingerprint = fp
                 )
             } catch (e: Exception) {
                 partFile.delete()
@@ -172,6 +175,71 @@ object RepoDownloader {
         }
         throw lastError ?: IOException("Failed to download ${parsed.displayName}")
     }
+
+    suspend fun fetchRemoteFingerprint(rawInput: String): String? = withContext(Dispatchers.IO) {
+        val parsed = parseRepoUrl(rawInput) ?: return@withContext null
+        if (parsed.githubOwnerRepo != null) {
+            val (owner, repo) = parsed.githubOwnerRepo
+            val branch = parsed.explicitRef ?: fetchGithubDefaultBranch(owner, repo) ?: "main"
+            val sha = fetchGithubBranchSha(owner, repo, branch)
+            if (!sha.isNullOrBlank()) return@withContext sha
+        }
+        for (url in parsed.candidateUrls) {
+            val fp = fetchHeadFingerprint(url)
+            if (!fp.isNullOrBlank()) return@withContext fp
+        }
+        null
+    }
+
+    private fun fetchGithubBranchSha(owner: String, repo: String, branch: String): String? = runCatching {
+        val conn = (URL("https://api.github.com/repos/$owner/$repo/commits/$branch").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 5000
+            readTimeout = 5000
+            setRequestProperty("User-Agent", "MetroReader")
+            setRequestProperty("Accept", "application/vnd.github.sha")
+        }
+        try {
+            if (conn.responseCode == HttpURLConnection.HTTP_OK) {
+                conn.inputStream.bufferedReader().use { it.readText().trim() }.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrNull()
+
+    private fun fetchHeadFingerprint(startUrl: String): String? = runCatching {
+        var currentUrl = startUrl
+        var redirects = 0
+        while (redirects < 6) {
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "HEAD"
+                instanceFollowRedirects = false
+                connectTimeout = 5000
+                readTimeout = 5000
+                setRequestProperty("User-Agent", "MetroReader")
+            }
+            try {
+                val code = conn.responseCode
+                if (code in listOf(301, 302, 303, 307, 308)) {
+                    val loc = conn.getHeaderField("Location") ?: return@runCatching null
+                    currentUrl = URL(URL(currentUrl), loc).toString()
+                    redirects++
+                    continue
+                }
+                if (code in 200..299) {
+                    val etag = conn.getHeaderField("ETag")?.trim()?.takeIf { it.isNotBlank() }
+                    val lastMod = conn.getHeaderField("Last-Modified")?.trim()?.takeIf { it.isNotBlank() }
+                    return@runCatching etag ?: lastMod
+                }
+                return@runCatching null
+            } finally {
+                conn.disconnect()
+            }
+        }
+        null
+    }.getOrNull()
 
     private fun fetchGithubDefaultBranch(owner: String, repo: String): String? = runCatching {
         val conn = (URL("https://api.github.com/repos/$owner/$repo").openConnection() as HttpURLConnection).apply {
@@ -196,7 +264,7 @@ object RepoDownloader {
         startUrl: String,
         dest: File,
         onProgress: (Long, Long?) -> Unit
-    ) {
+    ): String? {
         var currentUrl = startUrl
         var redirects = 0
         while (redirects < 6) {
@@ -219,6 +287,8 @@ object RepoDownloader {
                 if (code !in 200..299) {
                     throw IOException("HTTP $code from $currentUrl")
                 }
+                val etag = conn.getHeaderField("ETag")?.trim()?.takeIf { it.isNotBlank() }
+                val lastMod = conn.getHeaderField("Last-Modified")?.trim()?.takeIf { it.isNotBlank() }
                 val total = conn.contentLengthLong.takeIf { it > 0L }
                 var copied = 0L
                 val buf = ByteArray(64 * 1024)
@@ -235,7 +305,7 @@ object RepoDownloader {
                         }
                     }
                 }
-                return
+                return etag ?: lastMod
             } finally {
                 conn.disconnect()
             }

@@ -108,6 +108,7 @@ class MainActivity : ComponentActivity() {
             var pendingSameProjectMatch by remember { mutableStateOf<Pair<Uri, ProjectRootEntity>?>(null) }
             var errorMessage by remember { mutableStateOf<String?>(null) }
             var rootToRelink by remember { mutableStateOf<ProjectRootEntity?>(null) }
+            var updatableRootIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
             // Sync volume key controller with active screen & settings
             LaunchedEffect(activeSession, showSettings, settings) {
@@ -172,6 +173,7 @@ class MainActivity : ComponentActivity() {
                         val root = repository.downloadAndAddRepo(rawUrl) { downloaded, total ->
                             downloadProgress = downloaded to total
                         }
+                        updatableRootIds = updatableRootIds - root.rootId
                         downloadProgress = null
                         openRoot(root, resumeLast = false)
                     } catch (_: CancellationException) {
@@ -189,6 +191,13 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(roots.size) {
                 if (roots.isNotEmpty()) {
                     repository.refreshRootAvailability(roots)
+                }
+            }
+
+            // Check remote repo updates when on Library screen
+            LaunchedEffect(roots, activeSession) {
+                if (activeSession == null && roots.isNotEmpty()) {
+                    updatableRootIds = repository.checkForUpdates(roots)
                 }
             }
 
@@ -315,7 +324,9 @@ class MainActivity : ComponentActivity() {
                             onOpenFolder = { folderPicker.launch(null) },
                             onOpenFileOrArchive = { filePicker.launch(arrayOf("*/*")) },
                             onDownloadRepoUrl = { url -> downloadAndOpenRepo(url) },
-                            downloadUrlFor = repository::downloadUrlFor,
+                            downloadUrlFor = { root ->
+                                if (root.rootId in updatableRootIds) repository.downloadUrlFor(root) else null
+                            },
                             onOpenRoot = { root, resumeLast ->
                                 openRoot(root, resumeLast = resumeLast)
                             },

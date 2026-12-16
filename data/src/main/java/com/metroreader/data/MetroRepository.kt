@@ -78,7 +78,8 @@ class MetroRepository(
             lastReadPath = existing?.lastReadPath,
             lastOpenedEpochMs = System.currentTimeMillis(),
             isUnavailable = false,
-            downloadUrl = rawUrl.trim()
+            downloadUrl = rawUrl.trim(),
+            remoteFingerprint = result.remoteFingerprint
         )
         withContext(Dispatchers.IO) {
             archiveIndexDao.deleteForRoot(rootId)
@@ -95,6 +96,20 @@ class MetroRepository(
         return candidate.takeIf {
             RepoDownloader.parseRepoUrl(it) != null && hashId("ZIP:$it") == root.rootId
         }
+    }
+
+    suspend fun checkForUpdates(roots: List<ProjectRootEntity>): Set<String> = withContext(Dispatchers.IO) {
+        val updatable = HashSet<String>()
+        for (root in roots) {
+            val url = downloadUrlFor(root) ?: continue
+            val latest = RepoDownloader.fetchRemoteFingerprint(url) ?: continue
+            if (root.remoteFingerprint == null) {
+                rootDao.updateRemoteFingerprint(root.rootId, latest)
+            } else if (latest != root.remoteFingerprint) {
+                updatable.add(root.rootId)
+            }
+        }
+        updatable
     }
 
     suspend fun addDocumentRoot(docUri: Uri, takePersistable: Boolean = true): ProjectRootEntity = withContext(Dispatchers.IO) {

@@ -1524,8 +1524,7 @@ private fun CodeViewerBody(
                                     val placeable = measurable.measure(
                                         constraints.copy(minWidth = 0, maxWidth = Constraints.Infinity)
                                     )
-                                    val w = maxOf(constraints.maxWidth, placeable.width)
-                                    layout(w, placeable.height) {
+                                    layout(constraints.maxWidth, placeable.height) {
                                         placeable.placeRelative(0, 0)
                                     }
                                 }
