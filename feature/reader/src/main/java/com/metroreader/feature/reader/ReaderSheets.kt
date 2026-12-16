@@ -40,6 +40,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -263,7 +264,30 @@ fun FindInFileSheet(
                     Text("Find")
                 }
             }
-            if (searchState.query.isNotEmpty()) {
+            if (searchState.isSearching) {
+                val progressText = if (searchState.totalLines > 0) {
+                    "Searching… ${searchState.scannedLines}/${searchState.totalLines} lines"
+                } else {
+                    "Searching…"
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = progressText,
+                        color = palette.textMuted,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    if (searchState.totalLines > 0) {
+                        LinearProgressIndicator(
+                            progress = {
+                                (searchState.scannedLines.toFloat() / searchState.totalLines.toFloat()).coerceIn(0f, 1f)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            } else if (searchState.query.isNotEmpty()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically

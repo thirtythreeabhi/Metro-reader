@@ -1,9 +1,8 @@
 package com.metroreader.feature.handsfree
 
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
-import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledFuture
-import java.util.concurrent.TimeUnit
 
 sealed interface VolumeCommand {
     data object PageNext : VolumeCommand
@@ -27,6 +26,7 @@ class VolumeKeyController(
 ) {
     var isActive: Boolean = false
     var volumePagingEnabled: Boolean = true
+    var doublePressAutoScrollEnabled: Boolean = true
     var invertKeys: Boolean = false
     var longPressOutlineJump: Boolean = true
     var isAutoScrolling: Boolean = false
@@ -40,11 +40,7 @@ class VolumeKeyController(
     private var bothComboTriggered = false
     private var cancelPendingDownTap: (() -> Unit)? = null
 
-    private val executor by lazy {
-        Executors.newSingleThreadScheduledExecutor { r ->
-            Thread(r, "MetroVolKey").apply { isDaemon = true }
-        }
-    }
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     companion object {
         const val DOUBLE_PRESS_WINDOW_MS = 260L
@@ -56,8 +52,9 @@ class VolumeKeyController(
         if (custom != null) {
             cancelPendingDownTap = custom(DOUBLE_PRESS_WINDOW_MS, action)
         } else {
-            val future: ScheduledFuture<*> = executor.schedule(action, DOUBLE_PRESS_WINDOW_MS, TimeUnit.MILLISECONDS)
-            cancelPendingDownTap = { future.cancel(false) }
+            val runnable = Runnable { action() }
+            mainHandler.postDelayed(runnable, DOUBLE_PRESS_WINDOW_MS)
+            cancelPendingDownTap = { mainHandler.removeCallbacks(runnable) }
         }
     }
 
@@ -117,21 +114,29 @@ class VolumeKeyController(
                         cancelPendingDownTap = null
                         onCommand(if (isDownKey) VolumeCommand.SlowDownAutoScroll else VolumeCommand.SpeedUpAutoScroll)
                     } else if (isDownKey) {
-                        val now = timeProvider()
-                        if (now - lastVolDownTapMs <= DOUBLE_PRESS_WINDOW_MS) {
+                        if (!doublePressAutoScrollEnabled) {
                             lastVolDownTapMs = 0L
                             cancelPendingDownTap?.invoke()
                             cancelPendingDownTap = null
-                            onCommand(VolumeCommand.ToggleAutoScroll)
+                            onCommand(if (invertKeys) VolumeCommand.PagePrev else VolumeCommand.PageNext)
                         } else {
-                            lastVolDownTapMs = now
-                            val cmd = if (invertKeys) VolumeCommand.PagePrev else VolumeCommand.PageNext
-                            scheduleSingleDownTap {
+                            val now = timeProvider()
+                            if (now - lastVolDownTapMs <= DOUBLE_PRESS_WINDOW_MS) {
                                 lastVolDownTapMs = 0L
-                                onCommand(cmd)
+                                cancelPendingDownTap?.invoke()
+                                cancelPendingDownTap = null
+                                onCommand(VolumeCommand.ToggleAutoScroll)
+                            } else {
+                                lastVolDownTapMs = now
+                                val cmd = if (invertKeys) VolumeCommand.PagePrev else VolumeCommand.PageNext
+                                scheduleSingleDownTap {
+                                    lastVolDownTapMs = 0L
+                                    onCommand(cmd)
+                                }
                             }
                         }
                     } else {
+                        lastVolDownTapMs = 0L
                         cancelPendingDownTap?.invoke()
                         cancelPendingDownTap = null
                         onCommand(if (invertKeys) VolumeCommand.PageNext else VolumeCommand.PagePrev)

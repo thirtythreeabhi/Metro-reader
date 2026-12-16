@@ -273,7 +273,9 @@ class MetroRepository(
         relativePath: String,
         firstVisibleLine: Int,
         firstVisibleOffsetPx: Int,
-        foldedLines: Set<Int>
+        foldedLines: Set<Int>,
+        mdFirstVisibleBlock: Int = 0,
+        mdFirstVisibleOffsetPx: Int = 0
     ) {
         posDao.upsert(
             ReadingPositionEntity(
@@ -282,7 +284,9 @@ class MetroRepository(
                 firstVisibleLine = firstVisibleLine,
                 firstVisibleOffsetPx = firstVisibleOffsetPx,
                 foldedLinesCsv = foldedLines.sorted().joinToString(","),
-                updatedEpochMs = System.currentTimeMillis()
+                updatedEpochMs = System.currentTimeMillis(),
+                mdFirstVisibleBlock = mdFirstVisibleBlock,
+                mdFirstVisibleOffsetPx = mdFirstVisibleOffsetPx
             )
         )
     }

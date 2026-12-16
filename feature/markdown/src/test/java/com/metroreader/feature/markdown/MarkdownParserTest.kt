@@ -63,4 +63,29 @@ class MarkdownParserTest {
         val para = blocks[1] as MdBlock.Paragraph
         assertTrue(para.inlines.any { it is MdInline.Link && it.text == "Build Status" && it.url == "https://ci.example.com" })
     }
+
+    @Test
+    fun `records sourceLine on blocks and maps lines to block indices`() {
+        val md = """
+            # Title
+
+            First paragraph.
+
+            ```kotlin
+            val a = 1
+            ```
+
+            Second paragraph.
+        """.trimIndent()
+        val blocks = MarkdownParser.parse(md)
+        assertEquals(0, blocks[0].sourceLine)
+        assertEquals(2, blocks[1].sourceLine)
+        assertEquals(4, blocks[2].sourceLine)
+        assertEquals(8, blocks[3].sourceLine)
+
+        assertEquals(0, MarkdownParser.findBlockIndexForLine(blocks, 0))
+        assertEquals(1, MarkdownParser.findBlockIndexForLine(blocks, 2))
+        assertEquals(2, MarkdownParser.findBlockIndexForLine(blocks, 5))
+        assertEquals(3, MarkdownParser.findBlockIndexForLine(blocks, 100))
+    }
 }

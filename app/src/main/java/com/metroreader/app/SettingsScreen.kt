@@ -225,6 +225,12 @@ fun SettingsScreen(
                                 )
                             }
                             SwitchSetting(
+                                title = "Double-Press Down for Auto-Scroll",
+                                subtitle = "Turn off for instant Volume Down paging",
+                                checked = settings.volumeDoublePressAutoScroll,
+                                onCheckedChange = { scope.launch { settingsRepository.setVolumeDoublePressAutoScroll(it) } }
+                            )
+                            SwitchSetting(
                                 title = "Invert Volume Keys",
                                 subtitle = "Volume Up goes forward, Volume Down goes back",
                                 checked = settings.invertVolumeKeys,

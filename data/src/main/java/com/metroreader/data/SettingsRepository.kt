@@ -38,6 +38,7 @@ data class ReaderSettings(
     val showWhitespace: Boolean = false,
     val tabWidth: Int = 4,
     val volumePagingEnabled: Boolean = true,
+    val volumeDoublePressAutoScroll: Boolean = true,
     val volumePagingUnit: VolumePagingUnit = VolumePagingUnit.PAGE,
     val volumePagingLines: Int = 10,
     val invertVolumeKeys: Boolean = false,
@@ -62,6 +63,7 @@ class SettingsRepository(private val context: Context) {
         val SHOW_WHITESPACE = booleanPreferencesKey("show_whitespace")
         val TAB_WIDTH = intPreferencesKey("tab_width")
         val VOL_PAGING = booleanPreferencesKey("vol_paging")
+        val VOL_DOUBLE_PRESS_AUTO_SCROLL = booleanPreferencesKey("vol_double_press_auto_scroll")
         val VOL_UNIT = stringPreferencesKey("vol_unit")
         val VOL_LINES = intPreferencesKey("vol_lines")
         val VOL_INVERT = booleanPreferencesKey("vol_invert")
@@ -86,6 +88,7 @@ class SettingsRepository(private val context: Context) {
             showWhitespace = p[Keys.SHOW_WHITESPACE] ?: false,
             tabWidth = (p[Keys.TAB_WIDTH] ?: 4).coerceIn(2, 8),
             volumePagingEnabled = p[Keys.VOL_PAGING] ?: true,
+            volumeDoublePressAutoScroll = p[Keys.VOL_DOUBLE_PRESS_AUTO_SCROLL] ?: true,
             volumePagingUnit = p[Keys.VOL_UNIT]?.let { runCatching { VolumePagingUnit.valueOf(it) }.getOrNull() } ?: VolumePagingUnit.PAGE,
             volumePagingLines = (p[Keys.VOL_LINES] ?: 10).coerceIn(1, 50),
             invertVolumeKeys = p[Keys.VOL_INVERT] ?: false,
@@ -114,6 +117,7 @@ class SettingsRepository(private val context: Context) {
     suspend fun setShowWhitespace(show: Boolean) = update { it[Keys.SHOW_WHITESPACE] = show }
     suspend fun setTabWidth(width: Int) = update { it[Keys.TAB_WIDTH] = width.coerceIn(2, 8) }
     suspend fun setVolumePagingEnabled(enabled: Boolean) = update { it[Keys.VOL_PAGING] = enabled }
+    suspend fun setVolumeDoublePressAutoScroll(enabled: Boolean) = update { it[Keys.VOL_DOUBLE_PRESS_AUTO_SCROLL] = enabled }
     suspend fun setVolumePagingUnit(unit: VolumePagingUnit) = update { it[Keys.VOL_UNIT] = unit.name }
     suspend fun setVolumePagingLines(lines: Int) = update { it[Keys.VOL_LINES] = lines.coerceIn(1, 50) }
     suspend fun setInvertVolumeKeys(invert: Boolean) = update { it[Keys.VOL_INVERT] = invert }

@@ -31,9 +31,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -66,7 +68,8 @@ import kotlinx.coroutines.withContext
 private data class ActiveReaderSession(
     val root: ProjectRootEntity,
     val fs: VirtualFs,
-    val initialPath: VPath
+    val initialPath: VPath,
+    val sessionId: Long = System.nanoTime()
 )
 
 class MainActivity : ComponentActivity() {
@@ -110,8 +113,17 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(activeSession, showSettings, settings) {
                 volumeKeyController.isActive = activeSession != null && !showSettings
                 volumeKeyController.volumePagingEnabled = settings.volumePagingEnabled
+                volumeKeyController.doublePressAutoScrollEnabled = settings.volumeDoublePressAutoScroll
                 volumeKeyController.invertKeys = settings.invertVolumeKeys
                 volumeKeyController.longPressOutlineJump = settings.volumeLongPressOutlineJump
+            }
+
+            // Close VirtualFs whenever a session ends or is replaced
+            DisposableEffect(activeSession) {
+                val sessionToClose = activeSession
+                onDispose {
+                    sessionToClose?.fs?.close()
+                }
             }
 
             fun openRoot(
@@ -133,6 +145,7 @@ class MainActivity : ComponentActivity() {
                             resolveInitialPath(fs, root, resumeLast)
                         }
                         if (initialPath == null) {
+                            fs.close()
                             errorMessage = "No readable files found in ${root.displayName}."
                         } else {
                             userExitedToLibrary = false
@@ -262,24 +275,17 @@ class MainActivity : ComponentActivity() {
 
             MetroReaderTheme(mode = settings.themeMode) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    when {
-                        showSettings -> {
-                            BackHandler { showSettings = false }
-                            SettingsScreen(
-                                settings = settings,
-                                settingsRepository = repository.settings,
-                                onBack = { showSettings = false }
-                            )
-                        }
-
-                        activeSession != null -> {
-                            val session = activeSession!!
+                    val session = activeSession
+                    if (session != null) {
+                        key(session.sessionId) {
                             ReaderScreen(
                                 root = session.root,
                                 fs = session.fs,
                                 initialPath = session.initialPath,
                                 repository = repository,
                                 volumeCommands = volumeCommands,
+                                sessionKey = "${session.root.rootId}:${session.sessionId}",
+                                onCurrentPathChanged = { path -> savedFilePath = path.value },
                                 onHandsFreeStateChanged = { autoScrolling, touchLocked ->
                                     volumeKeyController.isAutoScrolling = autoScrolling
                                     volumeKeyController.isTouchLocked = touchLocked
@@ -302,38 +308,45 @@ class MainActivity : ComponentActivity() {
                                 }
                             )
                         }
+                    } else {
+                        LibraryScreen(
+                            roots = roots,
+                            recentFiles = allRecents,
+                            onOpenFolder = { folderPicker.launch(null) },
+                            onOpenFileOrArchive = { filePicker.launch(arrayOf("*/*")) },
+                            onDownloadRepoUrl = { url -> downloadAndOpenRepo(url) },
+                            onOpenRoot = { root, resumeLast ->
+                                openRoot(root, resumeLast = resumeLast)
+                            },
+                            onOpenRecent = { rec ->
+                                val root = roots.firstOrNull { it.rootId == rec.rootId }
+                                if (root != null) {
+                                    val path = runCatching { VPath.parse(rec.relativePath) }.getOrNull()
+                                    openRoot(root, resumeLast = true, explicitPath = path)
+                                }
+                            },
+                            onRelinkRoot = { root ->
+                                rootToRelink = root
+                                if (root.sourceType == RootSourceType.FOLDER.name) {
+                                    relinkFolderPicker.launch(null)
+                                } else {
+                                    relinkFilePicker.launch(arrayOf("*/*"))
+                                }
+                            },
+                            onRemoveRoot = { root ->
+                                scope.launch { repository.removeRoot(root) }
+                            },
+                            onOpenSettings = { showSettings = true }
+                        )
+                    }
 
-                        else -> {
-                            LibraryScreen(
-                                roots = roots,
-                                recentFiles = allRecents,
-                                onOpenFolder = { folderPicker.launch(null) },
-                                onOpenFileOrArchive = { filePicker.launch(arrayOf("*/*")) },
-                                onDownloadRepoUrl = { url -> downloadAndOpenRepo(url) },
-                                onOpenRoot = { root, resumeLast ->
-                                    openRoot(root, resumeLast = resumeLast)
-                                },
-                                onOpenRecent = { rec ->
-                                    val root = roots.firstOrNull { it.rootId == rec.rootId }
-                                    if (root != null) {
-                                        val path = runCatching { VPath.parse(rec.relativePath) }.getOrNull()
-                                        openRoot(root, resumeLast = true, explicitPath = path)
-                                    }
-                                },
-                                onRelinkRoot = { root ->
-                                    rootToRelink = root
-                                    if (root.sourceType == RootSourceType.FOLDER.name) {
-                                        relinkFolderPicker.launch(null)
-                                    } else {
-                                        relinkFilePicker.launch(arrayOf("*/*"))
-                                    }
-                                },
-                                onRemoveRoot = { root ->
-                                    scope.launch { repository.removeRoot(root) }
-                                },
-                                onOpenSettings = { showSettings = true }
-                            )
-                        }
+                    if (showSettings) {
+                        BackHandler { showSettings = false }
+                        SettingsScreen(
+                            settings = settings,
+                            settingsRepository = repository.settings,
+                            onBack = { showSettings = false }
+                        )
                     }
 
                     if (isLoadingProject || downloadProgress != null) {

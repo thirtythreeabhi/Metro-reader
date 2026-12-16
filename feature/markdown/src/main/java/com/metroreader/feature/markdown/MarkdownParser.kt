@@ -17,17 +17,20 @@ data class MdListItem(
 )
 
 sealed interface MdBlock {
-    data class Heading(val level: Int, val inlines: List<MdInline>) : MdBlock
-    data class Paragraph(val inlines: List<MdInline>) : MdBlock
-    data class CodeBlock(val language: String?, val code: String) : MdBlock
-    data class BulletList(val items: List<MdListItem>) : MdBlock
-    data class BlockQuote(val inlines: List<MdInline>) : MdBlock
+    val sourceLine: Int
+
+    data class Heading(val level: Int, val inlines: List<MdInline>, override val sourceLine: Int = 0) : MdBlock
+    data class Paragraph(val inlines: List<MdInline>, override val sourceLine: Int = 0) : MdBlock
+    data class CodeBlock(val language: String?, val code: String, override val sourceLine: Int = 0) : MdBlock
+    data class BulletList(val items: List<MdListItem>, override val sourceLine: Int = 0) : MdBlock
+    data class BlockQuote(val inlines: List<MdInline>, override val sourceLine: Int = 0) : MdBlock
     data class Table(
         val headers: List<List<MdInline>>,
-        val rows: List<List<List<MdInline>>>
+        val rows: List<List<List<MdInline>>>,
+        override val sourceLine: Int = 0
     ) : MdBlock
-    data object HorizontalRule : MdBlock
-    data class Image(val alt: String, val url: String) : MdBlock
+    data class HorizontalRule(override val sourceLine: Int = 0) : MdBlock
+    data class Image(val alt: String, val url: String, override val sourceLine: Int = 0) : MdBlock
 }
 
 object MarkdownParser {
@@ -44,6 +47,7 @@ object MarkdownParser {
         var i = 0
 
         while (i < lines.size) {
+            val startLine = i
             val line = lines[i]
             val trimmed = line.trim()
 
@@ -63,7 +67,7 @@ object MarkdownParser {
                     i++
                 }
                 if (i < lines.size) i++
-                blocks.add(MdBlock.CodeBlock(lang, codeLines.joinToString("\n")))
+                blocks.add(MdBlock.CodeBlock(lang, codeLines.joinToString("\n"), sourceLine = startLine))
                 continue
             }
 
@@ -71,14 +75,14 @@ object MarkdownParser {
             val headingMatch = headingRegex.matchEntire(trimmed)
             if (headingMatch != null) {
                 val level = headingMatch.groupValues[1].length
-                blocks.add(MdBlock.Heading(level, parseInlines(headingMatch.groupValues[2])))
+                blocks.add(MdBlock.Heading(level, parseInlines(headingMatch.groupValues[2]), sourceLine = startLine))
                 i++
                 continue
             }
 
             // Horizontal rule
             if (hrRegex.matches(trimmed)) {
-                blocks.add(MdBlock.HorizontalRule)
+                blocks.add(MdBlock.HorizontalRule(sourceLine = startLine))
                 i++
                 continue
             }
@@ -86,7 +90,7 @@ object MarkdownParser {
             // Standalone image
             val imgMatch = imageLineRegex.matchEntire(trimmed)
             if (imgMatch != null) {
-                blocks.add(MdBlock.Image(imgMatch.groupValues[1], imgMatch.groupValues[2]))
+                blocks.add(MdBlock.Image(imgMatch.groupValues[1], imgMatch.groupValues[2], sourceLine = startLine))
                 i++
                 continue
             }
@@ -98,7 +102,7 @@ object MarkdownParser {
                     quoteLines.add(lines[i].trim().removePrefix(">").trimStart())
                     i++
                 }
-                blocks.add(MdBlock.BlockQuote(parseInlines(quoteLines.joinToString(" "))))
+                blocks.add(MdBlock.BlockQuote(parseInlines(quoteLines.joinToString(" ")), sourceLine = startLine))
                 continue
             }
 
@@ -111,7 +115,7 @@ object MarkdownParser {
                     rows.add(splitTableRow(lines[i].trim()).map { parseInlines(it) })
                     i++
                 }
-                blocks.add(MdBlock.Table(headers, rows))
+                blocks.add(MdBlock.Table(headers, rows, sourceLine = startLine))
                 continue
             }
 
@@ -147,7 +151,7 @@ object MarkdownParser {
                         break
                     }
                 }
-                blocks.add(MdBlock.BulletList(items))
+                blocks.add(MdBlock.BulletList(items, sourceLine = startLine))
                 continue
             }
 
@@ -172,12 +176,29 @@ object MarkdownParser {
                 i++
             }
             if (paraLines.isNotEmpty()) {
-                blocks.add(MdBlock.Paragraph(parseInlines(paraLines.joinToString(" "))))
+                blocks.add(MdBlock.Paragraph(parseInlines(paraLines.joinToString(" ")), sourceLine = startLine))
             } else {
                 i++
             }
         }
         return blocks
+    }
+
+    fun findBlockIndexForLine(blocks: List<MdBlock>, line: Int): Int {
+        if (blocks.isEmpty()) return 0
+        var low = 0
+        var high = blocks.lastIndex
+        var ans = 0
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            if (blocks[mid].sourceLine <= line) {
+                ans = mid
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return ans
     }
 
     private fun isTableSeparator(line: String): Boolean {

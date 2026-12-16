@@ -82,4 +82,41 @@ class TextPipelineTest {
         assertEquals(6000, full.text.length)
         doc.close()
     }
+
+    @Test
+    fun `LineIndex tracks maxLineBytes and TextDocument handles UTF-8 truncation, batch reads, and close`() = runTest {
+        // 4999 'a' + 3-byte UTF-8 euro sign ('€') -> total 5002 bytes, > 5000 chars?
+        // Actually MAX_DISPLAY_LINE_CHARS * 4 = 20000 bytes. Let's make a line > 20000 bytes ending in multi-byte UTF-8 at byte 19999..20001.
+        val prefix = "a".repeat(19_999)
+        val euro = "€" // 3 bytes: E2 82 AC -> bytes 19999, 20000, 20001
+        val longUtf8Line = prefix + euro + "tail"
+        val content = "$longUtf8Line\nsecond\nthird"
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        val source = object : TextByteSource {
+            override val size: Long = bytes.size.toLong()
+            override suspend fun readAt(position: Long, buffer: ByteArray, offset: Int, length: Int): Int {
+                if (position >= bytes.size) return -1
+                val n = minOf(length, bytes.size - position.toInt())
+                System.arraycopy(bytes, position.toInt(), buffer, offset, n)
+                return n
+            }
+            override suspend fun openStream(): InputStream = ByteArrayInputStream(bytes)
+            override fun close() {}
+        }
+        val doc = TextDocument.open("utf8.txt", source)
+        assertTrue(doc.lineIndex.maxLineBytes >= 20_000)
+
+        val truncated = doc.readLine(0, allowFullLongLine = false)
+        assertTrue(truncated.isTruncated)
+        assertFalse(truncated.text.contains('\uFFFD'))
+
+        val batch = doc.readLinesBatch(1, 2)
+        assertEquals(2, batch.size)
+        assertEquals("second", batch[0].text)
+        assertEquals("third", batch[1].text)
+
+        doc.close()
+        assertEquals("", doc.readLine(1).text)
+        assertTrue(doc.readLinesBatch(0, 2).isEmpty())
+    }
 }

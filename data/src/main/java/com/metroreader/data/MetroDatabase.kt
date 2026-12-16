@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 enum class RootSourceType(val displayName: String) {
@@ -38,7 +40,9 @@ data class ReadingPositionEntity(
     val firstVisibleLine: Int,
     val firstVisibleOffsetPx: Int,
     val foldedLinesCsv: String,
-    val updatedEpochMs: Long
+    val updatedEpochMs: Long,
+    val mdFirstVisibleBlock: Int = 0,
+    val mdFirstVisibleOffsetPx: Int = 0
 )
 
 @Entity(tableName = "recent_files", primaryKeys = ["rootId", "relativePath"])
@@ -173,7 +177,7 @@ interface ArchiveIndexDao {
         BookmarkEntity::class,
         ArchiveIndexEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class MetroDatabase : RoomDatabase() {
@@ -184,8 +188,16 @@ abstract class MetroDatabase : RoomDatabase() {
     abstract fun archiveIndexDao(): ArchiveIndexDao
 
     companion object {
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE reading_positions ADD COLUMN mdFirstVisibleBlock INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE reading_positions ADD COLUMN mdFirstVisibleOffsetPx INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun create(context: Context): MetroDatabase =
             Room.databaseBuilder(context.applicationContext, MetroDatabase::class.java, "metro_reader.db")
+                .addMigrations(MIGRATION_2_3)
                 .fallbackToDestructiveMigration()
                 .build()
     }

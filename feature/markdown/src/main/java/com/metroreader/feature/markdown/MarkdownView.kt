@@ -3,6 +3,7 @@ package com.metroreader.feature.markdown
 import android.graphics.BitmapFactory
 import android.webkit.WebView
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,9 +40,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -80,12 +84,24 @@ fun MarkdownView(
     currentDir: VPath,
     fontSizeSp: Float,
     listState: LazyListState = rememberLazyListState(),
+    parsedBlocks: List<MdBlock>? = null,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
     onOpenRelativeLink: (VPath) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalReaderPalette.current
     val clipboard = LocalClipboardManager.current
-    val blocks = remember(markdownText) { MarkdownParser.parse(markdownText) }
+    val blocksState by produceState<List<MdBlock>?>(
+        initialValue = parsedBlocks,
+        key1 = markdownText,
+        key2 = parsedBlocks
+    ) {
+        value = parsedBlocks ?: withContext(Dispatchers.Default) {
+            MarkdownParser.parse(markdownText)
+        }
+    }
+    val blocks = blocksState
+    val blockHScroll = remember(markdownText) { mutableMapOf<Int, Int>() }
     var externalLinkDialogUrl by remember { mutableStateOf<String?>(null) }
 
     val handleLinkClick: (String) -> Unit = { url ->
@@ -102,26 +118,46 @@ fun MarkdownView(
         }
     }
 
-    SelectionContainer {
-        LazyColumn(
-            state = listState,
+    if (blocks == null) {
+        Box(
             modifier = modifier
                 .fillMaxSize()
                 .background(palette.background),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            contentAlignment = Alignment.Center
         ) {
-            itemsIndexed(blocks) { _, block ->
-                MarkdownBlockItem(
-                    block = block,
-                    fs = fs,
-                    currentDir = currentDir,
-                    fontSizeSp = fontSizeSp,
-                    palette = palette,
-                    onLinkClick = handleLinkClick
-                )
+            CircularProgressIndicator(color = palette.accent)
+        }
+    } else {
+        SelectionContainer {
+            LazyColumn(
+                state = listState,
+                modifier = modifier
+                    .fillMaxSize()
+                    .background(palette.background),
+                contentPadding = contentPadding,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                itemsIndexed(blocks) { idx, block ->
+                    val needsHScroll = block is MdBlock.CodeBlock || block is MdBlock.Table
+                    val hScrollState = if (needsHScroll) {
+                        remember(idx, markdownText) { ScrollState(blockHScroll[idx] ?: 0) }.also { state ->
+                            DisposableEffect(idx, markdownText, state) {
+                                onDispose { blockHScroll[idx] = state.value }
+                            }
+                        }
+                    } else null
+                    MarkdownBlockItem(
+                        block = block,
+                        fs = fs,
+                        currentDir = currentDir,
+                        fontSizeSp = fontSizeSp,
+                        palette = palette,
+                        hScrollState = hScrollState,
+                        onLinkClick = handleLinkClick
+                    )
+                }
+                item { Spacer(modifier = Modifier.height(72.dp)) }
             }
-            item { Spacer(modifier = Modifier.height(72.dp)) }
         }
     }
 
@@ -162,6 +198,7 @@ private fun MarkdownBlockItem(
     currentDir: VPath,
     fontSizeSp: Float,
     palette: ReaderPalette,
+    hScrollState: ScrollState?,
     onLinkClick: (String) -> Unit
 ) {
     when (block) {
@@ -226,7 +263,7 @@ private fun MarkdownBlockItem(
             ) {
                 Box(
                     modifier = Modifier
-                        .horizontalScroll(rememberScrollState())
+                        .horizontalScroll(hScrollState ?: rememberScrollState())
                         .padding(12.dp)
                 ) {
                     Text(
@@ -330,7 +367,7 @@ private fun MarkdownBlockItem(
                 modifier = Modifier
                     .fillMaxWidth()
                     .border(1.dp, palette.surfaceElevated, RoundedCornerShape(6.dp))
-                    .horizontalScroll(rememberScrollState())
+                    .horizontalScroll(hScrollState ?: rememberScrollState())
             ) {
                 Column(modifier = Modifier.padding(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -375,7 +412,7 @@ private fun MarkdownBlockItem(
             }
         }
 
-        MdBlock.HorizontalRule -> {
+        is MdBlock.HorizontalRule -> {
             HorizontalDivider(
                 color = palette.surfaceElevated,
                 modifier = Modifier.padding(vertical = 4.dp)

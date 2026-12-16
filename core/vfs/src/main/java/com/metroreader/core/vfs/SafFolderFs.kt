@@ -6,6 +6,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
@@ -95,12 +96,27 @@ class SafFolderFs(
             pfd.close()
         }
 
-        // Fallback: stream into memory if small, or temp file if large
+        // Fallback: stream into memory if <= 2 MB, otherwise spill to a temp file
         val input = resolver.openInputStream(docUri)
             ?: throw IllegalStateException("Cannot open stream for $path")
         input.use { stream ->
+            val maxMemBytes = 2 * 1024 * 1024
+            val memOut = ByteArrayOutputStream()
+            val buf = ByteArray(32 * 1024)
+            var total = 0
+            while (total <= maxMemBytes) {
+                val n = stream.read(buf)
+                if (n < 0) {
+                    return@withContext ByteArraySeekableSource(memOut.toByteArray())
+                }
+                memOut.write(buf, 0, n)
+                total += n
+            }
             val tmp = cacheManager.createTempStreamFile()
-            tmp.outputStream().use { out -> stream.copyTo(out) }
+            tmp.outputStream().use { out ->
+                memOut.writeTo(out)
+                stream.copyTo(out)
+            }
             FileSeekableSource(tmp, deleteOnClose = true)
         }
     }

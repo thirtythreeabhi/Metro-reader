@@ -10,10 +10,12 @@ class LineIndex(
     val offsets: LongArray,
     val lineCount: Int,
     val totalBytes: Long,
-    val bomBytes: Int
+    val bomBytes: Int,
+    val maxLineBytes: Int = 0
 ) {
     /**
-     * Returns [startOffset, endOffsetExclusive] in bytes (excluding trailing \r or \n) for [lineIndex].
+     * Returns [startOffset, endOffsetExclusive] in bytes (including any trailing \r or \n,
+     * which [TextDocument.readLine] strips) for [lineIndex].
      */
     fun lineByteRange(lineIndex: Int): LongRange {
         val start = offsets[lineIndex]
@@ -24,19 +26,38 @@ class LineIndex(
     companion object {
         fun buildFromStream(
             stream: InputStream,
-            encoding: DetectedEncoding
+            encoding: DetectedEncoding,
+            onPartialIndex: ((LineIndex) -> Unit)? = null
         ): LineIndex {
             val bom = encoding.bomBytes
             var capacity = 256
             var offsets = LongArray(capacity)
             var count = 0
+            var maxLineBytes = 0
+            var partialEmitted = false
 
             fun addOffset(off: Long) {
+                if (count > 0) {
+                    val prevLen = (off - offsets[count - 1]).coerceAtLeast(0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                    if (prevLen > maxLineBytes) maxLineBytes = prevLen
+                }
                 if (count == capacity) {
                     capacity = capacity * 2
                     offsets = offsets.copyOf(capacity)
                 }
                 offsets[count++] = off
+                if (!partialEmitted && onPartialIndex != null && (count >= 2000 || off >= 256 * 1024)) {
+                    partialEmitted = true
+                    onPartialIndex(
+                        LineIndex(
+                            offsets = offsets.copyOf(count),
+                            lineCount = count,
+                            totalBytes = off,
+                            bomBytes = bom,
+                            maxLineBytes = maxLineBytes
+                        )
+                    )
+                }
             }
 
             val isUtf16 = encoding == DetectedEncoding.UTF_16_LE || encoding == DetectedEncoding.UTF_16_BE
@@ -138,12 +159,17 @@ class LineIndex(
             } else {
                 count
             }
+            if (finalCount > 0) {
+                val lastLen = (totalRead - offsets[finalCount - 1]).coerceAtLeast(0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                if (lastLen > maxLineBytes) maxLineBytes = lastLen
+            }
 
             return LineIndex(
                 offsets = offsets.copyOf(finalCount),
                 lineCount = finalCount,
                 totalBytes = totalRead,
-                bomBytes = bom
+                bomBytes = bom,
+                maxLineBytes = maxLineBytes
             )
         }
     }

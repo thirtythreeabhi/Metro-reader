@@ -63,4 +63,16 @@ class VolumeKeyControllerTest {
         controller.handleKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_DOWN)
         assertEquals(listOf(VolumeCommand.UnlockTouchLock), commands)
     }
+
+    @Test
+    fun `disabling double-press auto-scroll pages immediately on volume down`() {
+        val commands = mutableListOf<VolumeCommand>()
+        val controller = VolumeKeyController { commands.add(it) }.apply {
+            isActive = true
+            doublePressAutoScrollEnabled = false
+        }
+        assertTrue(controller.handleKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_DOWN))
+        assertTrue(controller.handleKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_VOLUME_DOWN))
+        assertEquals(listOf(VolumeCommand.PageNext), commands)
+    }
 }
