@@ -77,12 +77,24 @@ class MetroRepository(
             sizeBytes = result.file.length(),
             lastReadPath = existing?.lastReadPath,
             lastOpenedEpochMs = System.currentTimeMillis(),
-            isUnavailable = false
+            isUnavailable = false,
+            downloadUrl = rawUrl.trim()
         )
         withContext(Dispatchers.IO) {
+            archiveIndexDao.deleteForRoot(rootId)
+            cacheManager.clearTarEntries(rootId)
             rootDao.upsert(entity)
         }
         return entity
+    }
+
+    fun downloadUrlFor(root: ProjectRootEntity): String? {
+        root.downloadUrl?.let { return it }
+        if (root.sourceType != RootSourceType.ZIP.name || Uri.parse(root.uriString).scheme != "file") return null
+        val candidate = "https://github.com/${root.displayName}"
+        return candidate.takeIf {
+            RepoDownloader.parseRepoUrl(it) != null && hashId("ZIP:$it") == root.rootId
+        }
     }
 
     suspend fun addDocumentRoot(docUri: Uri, takePersistable: Boolean = true): ProjectRootEntity = withContext(Dispatchers.IO) {

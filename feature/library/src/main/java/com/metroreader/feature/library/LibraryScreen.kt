@@ -86,6 +86,7 @@ fun LibraryScreen(
     onOpenFolder: () -> Unit,
     onOpenFileOrArchive: () -> Unit,
     onDownloadRepoUrl: (String) -> Unit = {},
+    downloadUrlFor: (ProjectRootEntity) -> String?,
     onOpenRoot: (ProjectRootEntity, Boolean) -> Unit, // (root, resumeLast)
     onOpenRecent: (RecentFileEntity) -> Unit = {},
     onRelinkRoot: (ProjectRootEntity) -> Unit,
@@ -373,6 +374,7 @@ fun LibraryScreen(
                                 root = root,
                                 onClick = { onOpenRoot(root, false) },
                                 onResume = { onOpenRoot(root, true) },
+                                onUpdate = downloadUrlFor(root)?.let { url -> { onDownloadRepoUrl(url) } },
                                 onRelink = { onRelinkRoot(root) },
                                 onLongPress = { rootToDelete = root }
                             )
@@ -598,6 +600,7 @@ private fun RootCard(
     root: ProjectRootEntity,
     onClick: () -> Unit,
     onResume: () -> Unit,
+    onUpdate: (() -> Unit)?,
     onRelink: () -> Unit,
     onLongPress: () -> Unit
 ) {
@@ -694,6 +697,9 @@ private fun RootCard(
                 }
             }
             Spacer(modifier = Modifier.width(8.dp))
+            if (onUpdate != null) {
+                TextButton(onClick = onUpdate) { Text("Update") }
+            }
             if (root.isUnavailable) {
                 OutlinedButton(
                     onClick = onRelink,

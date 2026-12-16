@@ -315,6 +315,7 @@ class MainActivity : ComponentActivity() {
                             onOpenFolder = { folderPicker.launch(null) },
                             onOpenFileOrArchive = { filePicker.launch(arrayOf("*/*")) },
                             onDownloadRepoUrl = { url -> downloadAndOpenRepo(url) },
+                            downloadUrlFor = repository::downloadUrlFor,
                             onOpenRoot = { root, resumeLast ->
                                 openRoot(root, resumeLast = resumeLast)
                             },

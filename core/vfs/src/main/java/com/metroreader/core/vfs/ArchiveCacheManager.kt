@@ -42,6 +42,10 @@ class ArchiveCacheManager(baseCacheDir: File) {
         enforceLruCap(tarEntryCacheDir, MAX_TAR_ENTRY_CACHE_BYTES)
     }
 
+    fun clearTarEntries(rootKey: String) {
+        File(tarEntryCacheDir, sha256(rootKey)).deleteRecursively()
+    }
+
     fun createTempStreamFile(): File {
         val dir = File(archiveCacheDir, "tmp").apply { mkdirs() }
         return File.createTempFile("stream_", ".tmp", dir)

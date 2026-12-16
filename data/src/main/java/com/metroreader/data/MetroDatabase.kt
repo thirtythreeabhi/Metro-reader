@@ -30,7 +30,8 @@ data class ProjectRootEntity(
     val sizeBytes: Long?,
     val lastReadPath: String?,
     val lastOpenedEpochMs: Long,
-    val isUnavailable: Boolean = false
+    val isUnavailable: Boolean = false,
+    val downloadUrl: String? = null
 )
 
 @Entity(tableName = "reading_positions", primaryKeys = ["rootId", "relativePath"])
@@ -177,7 +178,7 @@ interface ArchiveIndexDao {
         BookmarkEntity::class,
         ArchiveIndexEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class MetroDatabase : RoomDatabase() {
@@ -188,6 +189,11 @@ abstract class MetroDatabase : RoomDatabase() {
     abstract fun archiveIndexDao(): ArchiveIndexDao
 
     companion object {
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE project_roots ADD COLUMN downloadUrl TEXT")
+            }
+        }
         val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE reading_positions ADD COLUMN mdFirstVisibleBlock INTEGER NOT NULL DEFAULT 0")
@@ -197,7 +203,7 @@ abstract class MetroDatabase : RoomDatabase() {
 
         fun create(context: Context): MetroDatabase =
             Room.databaseBuilder(context.applicationContext, MetroDatabase::class.java, "metro_reader.db")
-                .addMigrations(MIGRATION_2_3)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                 .fallbackToDestructiveMigration()
                 .build()
     }

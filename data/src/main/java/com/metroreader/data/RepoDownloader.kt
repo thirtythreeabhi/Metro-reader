@@ -156,10 +156,8 @@ object RepoDownloader {
             coroutineContext.ensureActive()
             try {
                 downloadUrlWithRedirects(urlStr, partFile, onProgress)
-                if (targetFile.exists()) targetFile.delete()
                 if (!partFile.renameTo(targetFile)) {
-                    partFile.copyTo(targetFile, overwrite = true)
-                    partFile.delete()
+                    throw IOException("Could not replace downloaded archive")
                 }
                 return@withContext DownloadedRepoResult(
                     file = targetFile,
