@@ -456,6 +456,8 @@ fun ReaderOptionsSheet(
     settings: ReaderSettings,
     currentLanguage: Language,
     hasFoldRegions: Boolean,
+    isCurrentFileRead: Boolean,
+    onToggleCurrentFileRead: () -> Unit,
     onFontSizeDelta: (Float) -> Unit,
     onToggleSoftWrap: (Boolean) -> Unit,
     onToggleLineNumbers: (Boolean) -> Unit,
@@ -502,6 +504,13 @@ fun ReaderOptionsSheet(
                     onDismiss()
                     onOpenSettings()
                 }) { Text("All Settings") }
+            }
+
+            TextButton(onClick = {
+                onToggleCurrentFileRead()
+                onDismiss()
+            }) {
+                Text(if (isCurrentFileRead) "Mark this file as unread" else "Mark this file as read")
             }
 
             HorizontalDivider(color = palette.surfaceElevated)

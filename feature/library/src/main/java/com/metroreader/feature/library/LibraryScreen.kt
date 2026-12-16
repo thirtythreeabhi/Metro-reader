@@ -23,13 +23,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Circle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentPaste
@@ -40,6 +46,7 @@ import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -59,6 +66,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -76,6 +84,9 @@ import com.metroreader.core.design.CodeFontFamily
 import com.metroreader.core.design.LocalReaderPalette
 import com.metroreader.data.ProjectRootEntity
 import com.metroreader.data.RecentFileEntity
+import com.metroreader.data.RepoChanges
+import com.metroreader.data.UpdateOutcome
+import com.metroreader.data.UpdateStatus
 import com.metroreader.data.RepoDownloader
 import com.metroreader.data.RootSourceType
 
@@ -86,7 +97,16 @@ fun LibraryScreen(
     onOpenFolder: () -> Unit,
     onOpenFileOrArchive: () -> Unit,
     onDownloadRepoUrl: (String) -> Unit = {},
-    downloadUrlFor: (ProjectRootEntity) -> String?,
+    canUpdate: (ProjectRootEntity) -> Boolean,
+    updateStatuses: Map<String, UpdateStatus> = emptyMap(),
+    readCounts: Map<String, Int> = emptyMap(),
+    isCheckingUpdates: Boolean = false,
+    updatingRootIds: Set<String> = emptySet(),
+    updateReport: List<UpdateOutcome>? = null,
+    onCheckUpdates: () -> Unit = {},
+    onUpdateRoots: (List<ProjectRootEntity>) -> Unit = {},
+    onDismissUpdateReport: () -> Unit = {},
+    loadChanges: suspend (ProjectRootEntity, String) -> Result<RepoChanges> = { _, _ -> Result.failure(IllegalStateException()) },
     onOpenRoot: (ProjectRootEntity, Boolean) -> Unit, // (root, resumeLast)
     onOpenRecent: (RecentFileEntity) -> Unit = {},
     onRelinkRoot: (ProjectRootEntity) -> Unit,
@@ -97,6 +117,14 @@ fun LibraryScreen(
     val clipboard = LocalClipboardManager.current
     var rootToDelete by remember { mutableStateOf<ProjectRootEntity?>(null) }
     var showRepoUrlSheet by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var changesTarget by remember { mutableStateOf<ProjectRootEntity?>(null) }
+    val selectionMode = selectedIds.isNotEmpty()
+    // Drop selections for projects that no longer exist
+    LaunchedEffect(roots) {
+        val ids = roots.mapTo(HashSet()) { it.rootId }
+        if (!ids.containsAll(selectedIds)) selectedIds = selectedIds.filterTo(HashSet()) { it in ids }
+    }
 
     val clipboardRepoCandidate = remember(roots) {
         clipboard.getText()?.text?.trim()?.takeIf { RepoDownloader.isRecognizableRepoInput(it) }
@@ -360,23 +388,101 @@ fun LibraryScreen(
                         }
 
                         item {
-                            Text(
-                                text = "PROJECTS",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.textMuted,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(start = 2.dp, bottom = 2.dp)
-                            )
+                            if (selectionMode) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    IconButton(onClick = { selectedIds = emptySet() }) {
+                                        Icon(Icons.Outlined.Close, contentDescription = "Clear selection", tint = palette.text)
+                                    }
+                                    Text(
+                                        text = "${selectedIds.size} selected",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = palette.text,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = { selectedIds = roots.mapTo(HashSet()) { it.rootId } }) { Text("All") }
+                                    val updatable = roots.filter { it.rootId in selectedIds && canUpdate(it) }
+                                    FilledTonalButton(
+                                        enabled = updatable.isNotEmpty(),
+                                        onClick = {
+                                            selectedIds = emptySet()
+                                            onUpdateRoots(updatable)
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Update (${updatable.size})")
+                                    }
+                                    IconButton(
+                                        enabled = selectedIds.size == 1,
+                                        onClick = { rootToDelete = roots.firstOrNull { it.rootId in selectedIds } }
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Delete,
+                                            contentDescription = "Remove",
+                                            tint = if (selectedIds.size == 1) palette.danger else palette.textMuted
+                                        )
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "PROJECTS",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.textMuted,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(start = 2.dp, bottom = 2.dp)
+                                    )
+                                    if (roots.any(canUpdate)) {
+                                        TextButton(
+                                            onClick = onCheckUpdates,
+                                            enabled = !isCheckingUpdates,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                        ) {
+                                            if (isCheckingUpdates) {
+                                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Checking…")
+                                            } else {
+                                                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Check for updates")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         items(roots, key = { it.rootId }) { root ->
+                            val updatable = canUpdate(root)
                             RootCard(
                                 root = root,
-                                onClick = { onOpenRoot(root, false) },
+                                selectionMode = selectionMode,
+                                selected = root.rootId in selectedIds,
+                                status = if (updatable) updateStatuses[root.rootId] else null,
+                                readCount = readCounts[root.rootId] ?: 0,
+                                isChecking = updatable && isCheckingUpdates,
+                                isUpdating = root.rootId in updatingRootIds,
+                                onClick = {
+                                    if (selectionMode) {
+                                        selectedIds = if (root.rootId in selectedIds) selectedIds - root.rootId else selectedIds + root.rootId
+                                    } else onOpenRoot(root, false)
+                                },
                                 onResume = { onOpenRoot(root, true) },
-                                onUpdate = downloadUrlFor(root)?.let { url -> { onDownloadRepoUrl(url) } },
+                                onUpdate = if (updatable) ({ onUpdateRoots(listOf(root)) }) else null,
+                                onShowChanges = { changesTarget = root },
                                 onRelink = { onRelinkRoot(root) },
-                                onLongPress = { rootToDelete = root }
+                                onLongPress = { selectedIds = selectedIds + root.rootId }
                             )
                         }
                     }
@@ -456,6 +562,46 @@ fun LibraryScreen(
         )
     }
 
+    changesTarget?.let { target ->
+        val status = updateStatuses[target.rootId]
+        ChangesSheet(
+            root = target,
+            newSha = status?.newSha,
+            loadChanges = loadChanges,
+            onUpdate = {
+                changesTarget = null
+                onUpdateRoots(listOf(target))
+            },
+            onDismiss = { changesTarget = null }
+        )
+    }
+
+    updateReport?.let { report ->
+        AlertDialog(
+            onDismissRequest = onDismissUpdateReport,
+            title = { Text("Update results") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    report.forEach { o ->
+                        Column {
+                            Text(o.displayName, fontWeight = FontWeight.SemiBold, color = palette.text)
+                            val (line, color) = when (o.kind) {
+                                UpdateOutcome.Kind.UP_TO_DATE -> "Already up to date. Nothing was downloaded." to palette.textMuted
+                                UpdateOutcome.Kind.FAILED -> "Failed: ${o.message ?: "unknown error"}" to palette.danger
+                                UpdateOutcome.Kind.UPDATED -> summarizeChanges(o) to palette.accent
+                            }
+                            Text(line, style = MaterialTheme.typography.bodySmall, color = color)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = onDismissUpdateReport) { Text("OK") } }
+        )
+    }
+
     rootToDelete?.let { target ->
         AlertDialog(
             onDismissRequest = { rootToDelete = null },
@@ -466,6 +612,7 @@ fun LibraryScreen(
                     onClick = {
                         onRemoveRoot(target)
                         rootToDelete = null
+                        selectedIds = selectedIds - target.rootId
                     }
                 ) {
                     Text("Remove", color = palette.danger)
@@ -598,9 +745,16 @@ private fun RepoUrlSheet(
 @Composable
 private fun RootCard(
     root: ProjectRootEntity,
+    selectionMode: Boolean,
+    selected: Boolean,
+    status: UpdateStatus?,
+    readCount: Int,
+    isChecking: Boolean,
+    isUpdating: Boolean,
     onClick: () -> Unit,
     onResume: () -> Unit,
     onUpdate: (() -> Unit)?,
+    onShowChanges: () -> Unit,
     onRelink: () -> Unit,
     onLongPress: () -> Unit
 ) {
@@ -617,12 +771,12 @@ private fun RootCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .combinedClickable(
-                onClick = { if (root.isUnavailable) onRelink() else onClick() },
+                onClick = { if (root.isUnavailable && !selectionMode) onRelink() else onClick() },
                 onLongClick = onLongPress
             ),
         color = palette.surface,
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, palette.borderSubtle)
+        border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) palette.accent else palette.borderSubtle)
     ) {
         Row(
             modifier = Modifier
@@ -683,6 +837,13 @@ private fun RootCard(
                             color = palette.textMuted
                         )
                     }
+                    if (readCount > 0 && !root.isUnavailable) {
+                        Text(
+                            text = "$readCount read",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textMuted
+                        )
+                    }
                 }
                 if (!root.lastReadPath.isNullOrBlank()) {
                     Spacer(Modifier.height(4.dp))
@@ -695,9 +856,49 @@ private fun RootCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                val statusText: String? = when {
+                    isUpdating -> "Updating…"
+                    status == null -> if (isChecking) "Checking for updates…" else null
+                    status.kind == UpdateStatus.Kind.UP_TO_DATE -> "Up to date · checked ${relativeTime(status.checkedAtMs)}"
+                    status.kind == UpdateStatus.Kind.AVAILABLE -> "Update available · tap to see changes"
+                    status.kind == UpdateStatus.Kind.UNKNOWN -> status.message
+                    else -> "Check failed: ${status.message ?: "unknown error"}"
+                }
+                if (statusText != null) {
+                    Spacer(Modifier.height(4.dp))
+                    val available = !isUpdating && status?.kind == UpdateStatus.Kind.AVAILABLE
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (available) FontWeight.SemiBold else FontWeight.Normal,
+                        color = when {
+                            available -> palette.accent
+                            !isUpdating && status?.kind == UpdateStatus.Kind.FAILED -> palette.danger
+                            else -> palette.textMuted
+                        },
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (available && !selectionMode) Modifier.clickable(onClick = onShowChanges) else Modifier
+                    )
+                }
             }
             Spacer(modifier = Modifier.width(8.dp))
-            if (onUpdate != null) {
+            if (selectionMode) {
+                Icon(
+                    imageVector = if (selected) Icons.Outlined.CheckCircle else Icons.Outlined.Circle,
+                    contentDescription = if (selected) "Selected" else "Not selected",
+                    tint = if (selected) palette.accent else palette.textMuted,
+                    modifier = Modifier.size(24.dp)
+                )
+                return@Row
+            }
+            if (isUpdating) {
+                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                return@Row
+            }
+            if (onUpdate != null &&
+                (status?.kind == UpdateStatus.Kind.AVAILABLE || status?.kind == UpdateStatus.Kind.UNKNOWN)
+            ) {
                 TextButton(onClick = onUpdate) { Text("Update") }
             }
             if (root.isUnavailable) {
@@ -732,4 +933,148 @@ private fun formatBytes(bytes: Long): String = when {
     bytes >= 1024L * 1024 -> "%.1f MB".format(bytes / (1024.0 * 1024))
     bytes >= 1024L -> "%.1f KB".format(bytes / 1024.0)
     else -> "$bytes B"
+}
+
+private fun relativeTime(ms: Long): String {
+    val secs = ((System.currentTimeMillis() - ms) / 1000).coerceAtLeast(0)
+    return when {
+        secs < 60 -> "just now"
+        secs < 3600 -> "${secs / 60}m ago"
+        else -> "${secs / 3600}h ago"
+    }
+}
+
+private fun summarizeChanges(o: UpdateOutcome): String {
+    val c = o.changes ?: return "Updated" + (o.message?.let { "\n$it" } ?: "")
+    val head = "Updated · ${c.commitCount} commit${if (c.commitCount == 1) "" else "s"}, " +
+        "${c.files.size}${if (c.truncated) "+" else ""} file${if (c.files.size == 1) "" else "s"} changed"
+    val names = c.files.take(4).joinToString(", ") { it.path.substringAfterLast('/') }
+    val more = if (c.files.size > 4) " +${c.files.size - 4} more" else ""
+    val base = if (c.files.isEmpty()) head else "$head\n$names$more"
+    val extras = listOfNotNull(
+        o.unmarkedCount.takeIf { it > 0 }?.let { "$it file${if (it == 1) "" else "s"} marked unread" },
+        o.message
+    )
+    return (listOf(base) + extras).joinToString("\n")
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChangesSheet(
+    root: ProjectRootEntity,
+    newSha: String?,
+    loadChanges: suspend (ProjectRootEntity, String) -> Result<RepoChanges>,
+    onUpdate: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    val result by produceState<Result<RepoChanges>?>(null, root.rootId, newSha) {
+        value = if (newSha == null) Result.failure(IllegalStateException("No remote version to compare"))
+        else loadChanges(root, newSha)
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = palette.surface) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = root.displayName,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.text
+            )
+            val r = result
+            when {
+                r == null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Loading changes…", color = palette.textMuted)
+                }
+                r.isFailure -> Text(
+                    "Couldn't load the change list: ${r.exceptionOrNull()?.message ?: "unknown error"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.danger
+                )
+                else -> {
+                    val c = r.getOrThrow()
+                    Text(
+                        text = "${c.commitCount} new commit${if (c.commitCount == 1) "" else "s"} · " +
+                            "${c.files.size}${if (c.truncated) "+" else ""} file${if (c.files.size == 1) "" else "s"} changed",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.text
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(280.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        c.commits.take(10).forEach {
+                            Text(
+                                text = "${it.sha}  ${it.message}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = CodeFontFamily,
+                                color = palette.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (c.commits.isNotEmpty()) HorizontalDivider(color = palette.borderSubtle, modifier = Modifier.padding(vertical = 4.dp))
+                        c.files.forEach { f ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = when (f.status) {
+                                        "added" -> "A"
+                                        "removed" -> "D"
+                                        "renamed" -> "R"
+                                        else -> "M"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = CodeFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    color = when (f.status) {
+                                        "added" -> palette.accent
+                                        "removed" -> palette.danger
+                                        else -> palette.textMuted
+                                    },
+                                    modifier = Modifier.width(18.dp)
+                                )
+                                Text(
+                                    text = f.path,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = CodeFontFamily,
+                                    color = palette.text,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "+${f.additions} -${f.deletions}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = CodeFontFamily,
+                                    color = palette.textMuted,
+                                    modifier = Modifier.padding(start = 8.dp)
+                                )
+                            }
+                        }
+                        if (c.truncated) Text("Showing the first files only.", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
+                    }
+                }
+            }
+            Button(
+                onClick = onUpdate,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) {
+                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Update")
+            }
+        }
+    }
 }

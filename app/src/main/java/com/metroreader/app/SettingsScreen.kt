@@ -33,10 +33,19 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -284,6 +293,56 @@ fun SettingsScreen(
                                     label = { Text(mode.displayName) }
                                 )
                             }
+                        }
+                    }
+                }
+                item {
+                    SettingsSectionCard(title = "GitHub") {
+                        var token by remember { mutableStateOf("") }
+                        LaunchedEffect(Unit) { token = settingsRepository.githubToken.first() }
+                        Text(
+                            "Access token (optional)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.text
+                        )
+                        Text(
+                            "Raises GitHub's API rate limit for update checks. Needs no scopes for public repos. Stored unencrypted on this device.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textMuted
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = token,
+                            onValueChange = {
+                                token = it
+                                scope.launch { settingsRepository.setGithubToken(it) }
+                            },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            placeholder = { Text("ghp_…") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+                item {
+                    val context = LocalContext.current
+                    val (versionName, versionCode) = remember {
+                        runCatching {
+                            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+                            (info.versionName ?: "unknown") to info.longVersionCode
+                        }.getOrDefault("unknown" to 0L)
+                    }
+                    SettingsSectionCard(title = "About") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Metro Reader", style = MaterialTheme.typography.bodyMedium, color = palette.text)
+                            Text(
+                                "v$versionName · build $versionCode",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.textMuted
+                            )
                         }
                     }
                 }

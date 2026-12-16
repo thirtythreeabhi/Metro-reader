@@ -47,6 +47,15 @@ data class ReadingPositionEntity(
     val mdFirstVisibleOffsetPx: Int = 0
 )
 
+@Entity(tableName = "read_files", primaryKeys = ["rootId", "relativePath"])
+data class ReadFileEntity(
+    val rootId: String,
+    val relativePath: String,
+    val markedEpochMs: Long
+)
+
+data class RootReadCount(val rootId: String, val count: Int)
+
 @Entity(tableName = "recent_files", primaryKeys = ["rootId", "relativePath"])
 data class RecentFileEntity(
     val rootId: String,
@@ -109,6 +118,27 @@ interface ReadingPositionDao {
     suspend fun upsert(entity: ReadingPositionEntity)
 
     @Query("DELETE FROM reading_positions WHERE rootId = :rootId")
+    suspend fun deleteForRoot(rootId: String)
+}
+
+@Dao
+interface ReadFileDao {
+    @Query("SELECT relativePath FROM read_files WHERE rootId = :rootId")
+    fun observePaths(rootId: String): Flow<List<String>>
+
+    @Query("SELECT relativePath FROM read_files WHERE rootId = :rootId")
+    suspend fun getPaths(rootId: String): List<String>
+
+    @Query("SELECT rootId, COUNT(*) AS count FROM read_files GROUP BY rootId")
+    fun observeCounts(): Flow<List<RootReadCount>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(entries: List<ReadFileEntity>)
+
+    @Query("DELETE FROM read_files WHERE rootId = :rootId AND relativePath IN (:paths)")
+    suspend fun deletePaths(rootId: String, paths: List<String>)
+
+    @Query("DELETE FROM read_files WHERE rootId = :rootId")
     suspend fun deleteForRoot(rootId: String)
 }
 
@@ -179,20 +209,30 @@ interface ArchiveIndexDao {
         ProjectRootEntity::class,
         ReadingPositionEntity::class,
         RecentFileEntity::class,
+        ReadFileEntity::class,
         BookmarkEntity::class,
         ArchiveIndexEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class MetroDatabase : RoomDatabase() {
     abstract fun projectRootDao(): ProjectRootDao
     abstract fun readingPositionDao(): ReadingPositionDao
     abstract fun recentFileDao(): RecentFileDao
+    abstract fun readFileDao(): ReadFileDao
     abstract fun bookmarkDao(): BookmarkDao
     abstract fun archiveIndexDao(): ArchiveIndexDao
 
     companion object {
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `read_files` (`rootId` TEXT NOT NULL, `relativePath` TEXT NOT NULL, " +
+                        "`markedEpochMs` INTEGER NOT NULL, PRIMARY KEY(`rootId`, `relativePath`))"
+                )
+            }
+        }
         val MIGRATION_4_5 = object : Migration(4, 5) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE project_roots ADD COLUMN remoteFingerprint TEXT")
@@ -212,7 +252,7 @@ abstract class MetroDatabase : RoomDatabase() {
 
         fun create(context: Context): MetroDatabase =
             Room.databaseBuilder(context.applicationContext, MetroDatabase::class.java, "metro_reader.db")
-                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .fallbackToDestructiveMigration()
                 .build()
     }

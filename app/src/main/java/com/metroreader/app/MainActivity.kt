@@ -53,6 +53,8 @@ import com.metroreader.core.vfs.VirtualFs
 import com.metroreader.data.ProjectRootEntity
 import com.metroreader.data.ReaderSettings
 import com.metroreader.data.RootSourceType
+import com.metroreader.data.UpdateOutcome
+import com.metroreader.data.UpdateStatus
 import com.metroreader.feature.handsfree.VolumeCommand
 import com.metroreader.feature.handsfree.VolumeKeyController
 import com.metroreader.feature.library.LibraryScreen
@@ -108,7 +110,11 @@ class MainActivity : ComponentActivity() {
             var pendingSameProjectMatch by remember { mutableStateOf<Pair<Uri, ProjectRootEntity>?>(null) }
             var errorMessage by remember { mutableStateOf<String?>(null) }
             var rootToRelink by remember { mutableStateOf<ProjectRootEntity?>(null) }
-            var updatableRootIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+            val readCounts by repository.observeReadCounts().collectAsState(initial = emptyMap())
+            var updateStatuses by remember { mutableStateOf<Map<String, UpdateStatus>>(emptyMap()) }
+            var isCheckingUpdates by remember { mutableStateOf(false) }
+            var updatingRootIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+            var updateReport by remember { mutableStateOf<List<UpdateOutcome>?>(null) }
 
             // Sync volume key controller with active screen & settings
             LaunchedEffect(activeSession, showSettings, settings) {
@@ -173,7 +179,8 @@ class MainActivity : ComponentActivity() {
                         val root = repository.downloadAndAddRepo(rawUrl) { downloaded, total ->
                             downloadProgress = downloaded to total
                         }
-                        updatableRootIds = updatableRootIds - root.rootId
+                        updateStatuses = updateStatuses + (root.rootId to
+                            UpdateStatus(UpdateStatus.Kind.UP_TO_DATE, System.currentTimeMillis()))
                         downloadProgress = null
                         openRoot(root, resumeLast = false)
                     } catch (_: CancellationException) {
@@ -194,11 +201,52 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Check remote repo updates when on Library screen
-            LaunchedEffect(roots, activeSession) {
-                if (activeSession == null && roots.isNotEmpty()) {
-                    updatableRootIds = repository.checkForUpdates(roots)
+            fun checkUpdates(force: Boolean) {
+                if (isCheckingUpdates) return
+                val now = System.currentTimeMillis()
+                // Auto-checks are throttled so GitHub's unauthenticated rate limit isn't burned
+                val toCheck = roots.filter {
+                    force || updateStatuses[it.rootId]?.let { st -> now - st.checkedAtMs < 5 * 60_000L } != true
                 }
+                if (toCheck.isEmpty()) return
+                scope.launch {
+                    isCheckingUpdates = true
+                    try {
+                        repository.checkForUpdates(toCheck) { id, st -> updateStatuses = updateStatuses + (id to st) }
+                    } finally {
+                        isCheckingUpdates = false
+                    }
+                }
+            }
+
+            fun updateRoots(targets: List<ProjectRootEntity>) {
+                if (targets.isEmpty()) return
+                scope.launch {
+                    updatingRootIds = updatingRootIds + targets.map { it.rootId }
+                    val outcomes = ArrayList<UpdateOutcome>()
+                    for (r in targets) {
+                        val outcome = try {
+                            repository.updateRepo(r) { _, _ -> }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            UpdateOutcome(r.displayName, UpdateOutcome.Kind.FAILED, e.message)
+                        }
+                        if (outcome.kind != UpdateOutcome.Kind.FAILED) {
+                            updateStatuses = updateStatuses + (r.rootId to
+                                UpdateStatus(UpdateStatus.Kind.UP_TO_DATE, System.currentTimeMillis()))
+                        }
+                        outcomes.add(outcome)
+                        updatingRootIds = updatingRootIds - r.rootId
+                    }
+                    updateReport = outcomes
+                }
+            }
+
+            // Check remote repo updates when the Library screen is shown or the project list changes
+            val rootIdSet = roots.mapTo(HashSet()) { it.rootId }
+            LaunchedEffect(rootIdSet, activeSession == null) {
+                if (activeSession == null && roots.isNotEmpty()) checkUpdates(force = false)
             }
 
             // Cold-start auto-resume to last-read file, or restore saved session after process/config recreation
@@ -324,9 +372,16 @@ class MainActivity : ComponentActivity() {
                             onOpenFolder = { folderPicker.launch(null) },
                             onOpenFileOrArchive = { filePicker.launch(arrayOf("*/*")) },
                             onDownloadRepoUrl = { url -> downloadAndOpenRepo(url) },
-                            downloadUrlFor = { root ->
-                                if (root.rootId in updatableRootIds) repository.downloadUrlFor(root) else null
-                            },
+                            canUpdate = { root -> repository.downloadUrlFor(root) != null },
+                            updateStatuses = updateStatuses,
+                            readCounts = readCounts,
+                            isCheckingUpdates = isCheckingUpdates,
+                            updatingRootIds = updatingRootIds,
+                            updateReport = updateReport,
+                            onCheckUpdates = { checkUpdates(force = true) },
+                            onUpdateRoots = { updateRoots(it) },
+                            onDismissUpdateReport = { updateReport = null },
+                            loadChanges = { root, sha -> repository.loadChanges(root, sha) },
                             onOpenRoot = { root, resumeLast ->
                                 openRoot(root, resumeLast = resumeLast)
                             },

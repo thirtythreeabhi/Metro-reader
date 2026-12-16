@@ -10,6 +10,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.zip.ZipFile
 import kotlin.coroutines.coroutineContext
 
 data class ParsedRepoInput(
@@ -30,6 +31,8 @@ data class DownloadedRepoResult(
 )
 
 object RepoDownloader {
+
+    val SHA_REGEX = Regex("^[0-9a-f]{40}$")
 
     private val ownerRepoRegex = Regex("""^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$""")
     private val githubRegex = Regex("""^https?://(?:www\.)?github\.com/([^/]+)/([^/?#]+?)(?:\.git)?(?:/tree/([^/?#]+).*)?/?$""", RegexOption.IGNORE_CASE)
@@ -132,6 +135,7 @@ object RepoDownloader {
     suspend fun download(
         context: Context,
         rawInput: String,
+        token: String? = null,
         onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit
     ): DownloadedRepoResult = withContext(Dispatchers.IO) {
         val parsed = parseRepoUrl(rawInput)
@@ -140,7 +144,7 @@ object RepoDownloader {
         val candidates = ArrayList<String>()
         if (parsed.githubOwnerRepo != null && parsed.explicitRef == null) {
             val (owner, repo) = parsed.githubOwnerRepo
-            val defaultBranch = fetchGithubDefaultBranch(owner, repo)
+            val defaultBranch = fetchGithubDefaultBranch(owner, repo, token)
             if (!defaultBranch.isNullOrBlank()) {
                 candidates.add("https://github.com/$owner/$repo/archive/refs/heads/$defaultBranch.zip")
             }
@@ -160,7 +164,11 @@ object RepoDownloader {
                 if (!partFile.renameTo(targetFile)) {
                     throw IOException("Could not replace downloaded archive")
                 }
-                val fp = fetchRemoteFingerprint(rawInput) ?: headerFp
+                // The zip comment of a GitHub archive is the exact commit that was downloaded,
+                // so it is a race-free baseline for later update checks.
+                val fp = zipCommitSha(targetFile)
+                    ?: fetchRemoteFingerprint(rawInput, token).fingerprint
+                    ?: headerFp?.let { "etag:$it" }
                 return@withContext DownloadedRepoResult(
                     file = targetFile,
                     displayName = parsed.displayName,
@@ -176,38 +184,126 @@ object RepoDownloader {
         throw lastError ?: IOException("Failed to download ${parsed.displayName}")
     }
 
-    suspend fun fetchRemoteFingerprint(rawInput: String): String? = withContext(Dispatchers.IO) {
-        val parsed = parseRepoUrl(rawInput) ?: return@withContext null
+    /** Commit SHA stored in the comment of a `git archive` zip (GitHub branch archives), or null. */
+    fun zipCommitSha(file: File): String? = runCatching {
+        if (!file.isFile) return@runCatching null
+        ZipFile(file).use { it.comment }?.trim()?.takeIf { SHA_REGEX.matches(it) }
+    }.getOrNull()
+
+    suspend fun fetchRemoteFingerprint(rawInput: String, token: String? = null): RemoteHead = withContext(Dispatchers.IO) {
+        val parsed = parseRepoUrl(rawInput)
+            ?: return@withContext RemoteHead(null, "Not a recognizable repo URL")
         if (parsed.githubOwnerRepo != null) {
             val (owner, repo) = parsed.githubOwnerRepo
-            val branch = parsed.explicitRef ?: fetchGithubDefaultBranch(owner, repo) ?: "main"
-            val sha = fetchGithubBranchSha(owner, repo, branch)
-            if (!sha.isNullOrBlank()) return@withContext sha
+            val branch = parsed.explicitRef ?: fetchGithubDefaultBranch(owner, repo, token) ?: "HEAD"
+            val r = githubGet(
+                "https://api.github.com/repos/$owner/$repo/commits/$branch",
+                "application/vnd.github.sha", token
+            )
+            val sha = r.body?.trim()
+            return@withContext if (r.code == HttpURLConnection.HTTP_OK && sha != null && SHA_REGEX.matches(sha)) {
+                RemoteHead(sha, null)
+            } else {
+                RemoteHead(null, describeGithubError(r, !token.isNullOrBlank()))
+            }
         }
         for (url in parsed.candidateUrls) {
             val fp = fetchHeadFingerprint(url)
-            if (!fp.isNullOrBlank()) return@withContext fp
+            if (!fp.isNullOrBlank()) return@withContext RemoteHead("etag:$fp", null)
         }
-        null
+        RemoteHead(null, "Couldn't read the remote version")
     }
 
-    private fun fetchGithubBranchSha(owner: String, repo: String, branch: String): String? = runCatching {
-        val conn = (URL("https://api.github.com/repos/$owner/$repo/commits/$branch").openConnection() as HttpURLConnection).apply {
-            connectTimeout = 5000
-            readTimeout = 5000
-            setRequestProperty("User-Agent", "MetroReader")
-            setRequestProperty("Accept", "application/vnd.github.sha")
-        }
-        try {
-            if (conn.responseCode == HttpURLConnection.HTTP_OK) {
-                conn.inputStream.bufferedReader().use { it.readText().trim() }.takeIf { it.isNotBlank() }
-            } else {
-                null
+    /** Commits and files that changed between [base] and [head] (GitHub compare API). */
+    suspend fun fetchChanges(
+        owner: String,
+        repo: String,
+        base: String,
+        head: String,
+        token: String? = null
+    ): Result<RepoChanges> = withContext(Dispatchers.IO) {
+        runCatching {
+            val files = ArrayList<RepoChangeFile>()
+            var commitCount = 0
+            var commits: List<RepoChangeCommit> = emptyList()
+            var truncated = false
+            for (page in 1..3) {
+                val r = githubGet(
+                    "https://api.github.com/repos/$owner/$repo/compare/$base...$head?per_page=100&page=$page",
+                    "application/vnd.github+json", token
+                )
+                if (r.code != HttpURLConnection.HTTP_OK || r.body == null) {
+                    throw IOException(describeGithubError(r, !token.isNullOrBlank()))
+                }
+                val json = JSONObject(r.body)
+                if (page == 1) {
+                    commitCount = json.optInt("total_commits", 0)
+                    val arr = json.optJSONArray("commits")
+                    commits = buildList {
+                        if (arr != null) for (i in 0 until arr.length()) {
+                            val c = arr.getJSONObject(i)
+                            add(
+                                RepoChangeCommit(
+                                    sha = c.optString("sha").take(7),
+                                    message = c.optJSONObject("commit")?.optString("message").orEmpty().lineSequence().firstOrNull().orEmpty()
+                                )
+                            )
+                        }
+                    }
+                }
+                val arr = json.optJSONArray("files")
+                val n = arr?.length() ?: 0
+                for (i in 0 until n) {
+                    val f = arr!!.getJSONObject(i)
+                    files.add(
+                        RepoChangeFile(
+                            path = f.optString("filename"),
+                            status = f.optString("status"),
+                            additions = f.optInt("additions"),
+                            deletions = f.optInt("deletions"),
+                            previousPath = f.optString("previous_filename").takeIf { it.isNotBlank() }
+                        )
+                    )
+                }
+                if (n < 100) break
+                if (page == 3) truncated = true
             }
+            RepoChanges(commitCount, commits, files, truncated)
+        }
+    }
+
+    private class GhResponse(val code: Int, val body: String?, val ioError: String?)
+
+    private fun githubGet(url: String, accept: String, token: String?): GhResponse {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 8000
+            readTimeout = 8000
+            setRequestProperty("User-Agent", "MetroReader")
+            setRequestProperty("Accept", accept)
+            if (!token.isNullOrBlank()) setRequestProperty("Authorization", "Bearer ${token.trim()}")
+        }
+        return try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            GhResponse(code, stream?.bufferedReader()?.use { it.readText() }, null)
+        } catch (e: IOException) {
+            GhResponse(-1, null, e.message ?: "network error")
         } finally {
             conn.disconnect()
         }
-    }.getOrNull()
+    }
+
+    private fun describeGithubError(r: GhResponse, hasToken: Boolean): String {
+        val hint = if (hasToken) "" else " (a GitHub token in Settings helps)"
+        return when {
+            r.code == -1 -> "No network: ${r.ioError}"
+            r.code == 401 -> "GitHub token was rejected"
+            (r.code == 403 || r.code == 429) && r.body?.contains("rate limit", ignoreCase = true) == true ->
+                "GitHub rate limit reached$hint"
+            r.code == 404 -> "Repo not found, or it is private$hint"
+            else -> "GitHub returned HTTP ${r.code}"
+        }
+    }
 
     private fun fetchHeadFingerprint(startUrl: String): String? = runCatching {
         var currentUrl = startUrl
@@ -241,24 +337,11 @@ object RepoDownloader {
         null
     }.getOrNull()
 
-    private fun fetchGithubDefaultBranch(owner: String, repo: String): String? = runCatching {
-        val conn = (URL("https://api.github.com/repos/$owner/$repo").openConnection() as HttpURLConnection).apply {
-            connectTimeout = 5000
-            readTimeout = 5000
-            setRequestProperty("User-Agent", "MetroReader")
-            setRequestProperty("Accept", "application/vnd.github+json")
-        }
-        try {
-            if (conn.responseCode == HttpURLConnection.HTTP_OK) {
-                val text = conn.inputStream.bufferedReader().use { it.readText() }
-                JSONObject(text).optString("default_branch").takeIf { it.isNotBlank() }
-            } else {
-                null
-            }
-        } finally {
-            conn.disconnect()
-        }
-    }.getOrNull()
+    private fun fetchGithubDefaultBranch(owner: String, repo: String, token: String?): String? {
+        val r = githubGet("https://api.github.com/repos/$owner/$repo", "application/vnd.github+json", token)
+        if (r.code != HttpURLConnection.HTTP_OK || r.body == null) return null
+        return runCatching { JSONObject(r.body).optString("default_branch").takeIf { it.isNotBlank() } }.getOrNull()
+    }
 
     private suspend fun downloadUrlWithRedirects(
         startUrl: String,

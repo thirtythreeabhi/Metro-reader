@@ -8,12 +8,20 @@ android {
     namespace = "com.metroreader.app"
     compileSdk = 35
 
+    // Short git SHA so the version shown in Settings identifies the exact build installed
+    val gitSha = runCatching {
+        providers.exec {
+            commandLine("git", "rev-parse", "--short", "HEAD")
+            isIgnoreExitValue = true
+        }.standardOutput.asText.get().trim()
+    }.getOrDefault("")
+
     defaultConfig {
         applicationId = "com.metroreader"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = if (gitSha.isNotEmpty()) "1.1.0 ($gitSha)" else "1.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

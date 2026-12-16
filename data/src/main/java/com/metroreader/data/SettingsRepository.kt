@@ -74,6 +74,7 @@ class SettingsRepository(private val context: Context) {
         val READING_RULER = booleanPreferencesKey("reading_ruler")
         val ORIENTATION_LOCK = booleanPreferencesKey("orientation_lock")
         val SHOW_IGNORED = booleanPreferencesKey("show_ignored")
+        val GITHUB_TOKEN = stringPreferencesKey("github_token")
     }
 
     val settings: Flow<ReaderSettings> = context.settingsDataStore.data.map { p ->
@@ -102,6 +103,11 @@ class SettingsRepository(private val context: Context) {
             showIgnoredFiles = p[Keys.SHOW_IGNORED] ?: false
         )
     }
+
+    /** Optional GitHub token; raises the API rate limit for update checks. Kept out of [ReaderSettings]. */
+    val githubToken: Flow<String> = context.settingsDataStore.data.map { it[Keys.GITHUB_TOKEN].orEmpty() }
+
+    suspend fun setGithubToken(token: String) = update { it[Keys.GITHUB_TOKEN] = token.trim() }
 
     suspend fun update(transform: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
         context.settingsDataStore.edit(transform)

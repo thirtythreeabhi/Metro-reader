@@ -162,6 +162,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
+private val GUTTER_FOLD_SLOT = 14.dp
+
 @Composable
 fun ReaderScreen(
     root: ProjectRootEntity,
@@ -182,6 +184,7 @@ fun ReaderScreen(
     val settings by repository.settings.settings.collectAsState(initial = ReaderSettings())
     val recentsForRoot by repository.observeRecentsForRoot(root.rootId).collectAsState(initial = emptyList())
     val bookmarksForRoot by repository.observeBookmarksForRoot(root.rootId).collectAsState(initial = emptyList())
+    val readPaths by repository.observeReadPaths(root.rootId).collectAsState(initial = emptySet())
 
     val vm: ReaderViewModel = viewModel(key = sessionKey) {
         ReaderViewModel(root, fs, initialPath, repository)
@@ -1060,6 +1063,11 @@ fun ReaderScreen(
     }
 
     // Bottom sheets & dialogs
+    // Folder read-counts need the project-wide file list
+    LaunchedEffect(showTreeSheet) {
+        if (showTreeSheet) vm.loadAllProjectFilesIfNeeded(settings.showIgnoredFiles)
+    }
+
     if (showTreeSheet) {
         FileTreeSheet(
             fs = fs,
@@ -1068,6 +1076,12 @@ fun ReaderScreen(
             initialDir = treeInitialDir,
             showIgnoredFiles = settings.showIgnoredFiles,
             gitIgnoreMatcher = vm.gitIgnoreMatcher,
+            readPaths = readPaths,
+            allFiles = vm.allProjectFiles,
+            onSetRead = { paths, read ->
+                scope.launch { repository.setFilesRead(root.rootId, paths.map { it.value }, read) }
+            },
+            onResetAllRead = { scope.launch { repository.resetReadMarks(root.rootId) } },
             onToggleShowIgnored = { show ->
                 scope.launch { repository.settings.setShowIgnoredFiles(show) }
             },
@@ -1086,6 +1100,7 @@ fun ReaderScreen(
             siblingFiles = vm.siblingFiles,
             sameStemFiles = vm.sameStemFiles,
             currentFilePath = vm.currentPath,
+            readPaths = readPaths,
             onSelectFile = { navigateTo(it) },
             onDismiss = { showQuickSwitcher = false }
         )
@@ -1094,6 +1109,7 @@ fun ReaderScreen(
     if (showFuzzyFinder) {
         FuzzyFinderSheet(
             allFiles = vm.allProjectFiles,
+            readPaths = readPaths,
             onSelectFile = { navigateTo(it) },
             onDismiss = { showFuzzyFinder = false }
         )
@@ -1167,6 +1183,11 @@ fun ReaderScreen(
             settings = settings,
             currentLanguage = readyFile.language,
             hasFoldRegions = readyFile.foldRegions.isNotEmpty(),
+            isCurrentFileRead = vm.currentPath.value in readPaths,
+            onToggleCurrentFileRead = {
+                val path = vm.currentPath.value
+                scope.launch { repository.setFilesRead(root.rootId, listOf(path), path !in readPaths) }
+            },
             onFontSizeDelta = { delta ->
                 scope.launch { repository.settings.setFontSize(settings.fontSizeSp + delta) }
             },
@@ -1273,7 +1294,7 @@ private fun CodeViewerBody(
         if (settings.showLineNumbers) {
             val sampleNum = "9".repeat(lineDigits)
             val numWidthPx = textMeasurer.measure(sampleNum, gutterTextStyle).size.width
-            with(density) { numWidthPx.toDp() } + 24.dp
+            with(density) { numWidthPx.toDp() } + 8.dp + GUTTER_FOLD_SLOT + 16.dp
         } else {
             16.dp
         }
@@ -1440,6 +1461,16 @@ private fun CodeViewerBody(
                             modifier = Modifier
                                 .width(gutterWidth)
                                 .background(if (isActive) palette.gutterActiveLineBg else palette.gutterBackground)
+                                .drawBehind {
+                                    // Bookmark dot is drawn in the gutter's left margin so it never shifts the number
+                                    if (isBookmarked) {
+                                        drawCircle(
+                                            color = palette.accent,
+                                            radius = 3.dp.toPx(),
+                                            center = Offset(7.dp.toPx(), size.height / 2f)
+                                        )
+                                    }
+                                }
                                 .combinedClickable(
                                     onClick = {
                                         if (isFoldStart) onToggleFold(lineNum)
@@ -1452,14 +1483,6 @@ private fun CodeViewerBody(
                             horizontalArrangement = Arrangement.End,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (isBookmarked) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .background(palette.accent, RoundedCornerShape(3.dp))
-                                )
-                                Spacer(Modifier.width(3.dp))
-                            }
                             if (settings.showLineNumbers) {
                                 Text(
                                     text = (lineNum + 1).toString(),
@@ -1474,8 +1497,11 @@ private fun CodeViewerBody(
                                     imageVector = if (isFolded) Icons.Outlined.ChevronRight else Icons.Outlined.ExpandMore,
                                     contentDescription = if (isFolded) "Expand fold" else "Collapse fold",
                                     tint = palette.gutterText,
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(GUTTER_FOLD_SLOT)
                                 )
+                            } else if (settings.showLineNumbers) {
+                                // Reserve the chevron slot so numbers align on every line
+                                Spacer(Modifier.size(GUTTER_FOLD_SLOT))
                             }
                         }
                     }
